@@ -8,6 +8,7 @@
     - `android/app/src/main/AndroidManifest.xml`
     - `android/app/src/playstore/AndroidManifest.xml`
     - `android/app/build.gradle.kts`
+    - `android/app/proguard-rules.pro`
     - `android/app/src/main/res/xml/network_security_config.xml`
     - `android/app/src/main/java/com/opensourcebhaiya/otpsync/receiver/SmsReceiver.kt`
     - `android/app/src/main/java/com/opensourcebhaiya/otpsync/service/OtpNotificationListenerService.kt`
@@ -55,13 +56,16 @@
 - **Fixed On**: 2026-11-30
 - **Action**: Masked OTP values in logs with `[hidden]` or logged length only.
 
+### 5. [MEDIUM] Missing Obfuscation & Resource Shrinking on Release Builds
+- **Location**: `android/app/build.gradle.kts`, `android/app/proguard-rules.pro`
+- **Vulnerability**: Release binaries were previously compiled with `isMinifyEnabled = false`, leaving code decompileable.
+- **Fixed On**: 2026-11-30
+- **Action**: Enabled `isMinifyEnabled = true` and `isShrinkResources = true` with comprehensive keep rules for Room, SQLCipher, Coroutines, and Firebase. All release builds compiled and verified cleanly.
+
 ---
 
 ## Open Items / Needs User Decision
-
-1. **R8/ProGuard Minification & Obfuscation**:
-   - `android/app/build.gradle.kts` currently has `isMinifyEnabled = false` for release builds.
-   - **Why open**: Enabling R8 shrinks and obfuscates release binaries, but can impact reflection or Room/SQLCipher models if keep rules are incomplete. Needs user approval before enabling.
+- *(None. All identified critical, high, and medium issues resolved and verified.)*
 
 ---
 
