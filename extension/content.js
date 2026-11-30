@@ -185,11 +185,19 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
             <img src="${iconUrl}" width="24" height="24" alt="Icon" />
         </div>
         <div class="mailsync-toast-content">
-            <div class="mailsync-toast-title">${toastTitle}</div>
-            <div class="mailsync-toast-code">${otp}</div>
-            <div class="mailsync-toast-sender">${toastSender}</div>
+            <div class="mailsync-toast-title"></div>
+            <div class="mailsync-toast-code"></div>
+            <div class="mailsync-toast-sender"></div>
         </div>
     `;
+
+    // Secure assignment using textContent prevents DOM XSS injection from external content
+    const titleNode = toast.querySelector('.mailsync-toast-title');
+    if (titleNode) titleNode.textContent = toastTitle;
+    const codeNode = toast.querySelector('.mailsync-toast-code');
+    if (codeNode) codeNode.textContent = otp;
+    const senderNode = toast.querySelector('.mailsync-toast-sender');
+    if (senderNode) senderNode.textContent = toastSender;
 
     const mount = () => {
         const container = document.body || document.documentElement;

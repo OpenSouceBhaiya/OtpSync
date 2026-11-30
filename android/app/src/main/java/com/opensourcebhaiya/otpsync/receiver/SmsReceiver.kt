@@ -65,25 +65,25 @@ class SmsReceiver : BroadcastReceiver() {
 
             if (extractedOtp != null) {
                 val otpCode = extractedOtp.code
-                FileLogger.log(context, "[SMS_SUCCESS] Extracted OTP: $otpCode from $sender (Length: ${otpCode.length})")
-                Log.d("SmsReceiver", "Found OTP: $otpCode from $sender")
+                FileLogger.log(context, "[SMS_SUCCESS] Extracted OTP (Length: ${otpCode.length}) from $sender")
+                Log.d("SmsReceiver", "Found OTP of length ${otpCode.length} from $sender")
 
                 val status = com.opensourcebhaiya.otpsync.utils.OtpCache.recordSmsArrival(otpCode, sender)
                 if (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.SAME_SMS_DUPLICATE) {
-                    FileLogger.log(context, "SMS duplicate burst for $otpCode suppressed.")
+                    FileLogger.log(context, "SMS duplicate burst for [hidden] suppressed.")
                     return
                 }
                 val isDualArrival = (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.SIMULTANEOUS_BURST)
                 if (isDualArrival) {
-                    FileLogger.log(context, "Dual arrival OTP $otpCode already captured. Merging SMS channel into database.")
+                    FileLogger.log(context, "Dual arrival OTP [hidden] already captured. Merging SMS channel into database.")
                     val allSources = com.opensourcebhaiya.otpsync.utils.OtpCache.getSourcesForCode(otpCode)
                     val channelText = if (allSources.size > 1) allSources.joinToString(" + ") else "SMS"
                     com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Same OTP also arrived on $channelText", android.widget.Toast.LENGTH_SHORT)
                 }
                 val isResentDuplicate = (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.RESENT_SAME_CODE)
                 if (isResentDuplicate) {
-                    FileLogger.log(context, "Re-sent identical SMS OTP $otpCode from $sender detected. Re-copying and broadcasting.")
-                    Log.d("SmsReceiver", "Re-sent identical SMS OTP $otpCode from $sender detected.")
+                    FileLogger.log(context, "Re-sent identical SMS OTP [hidden] from $sender detected. Re-copying and broadcasting.")
+                    Log.d("SmsReceiver", "Re-sent identical SMS OTP [hidden] from $sender detected.")
                 }
 
                 // 1. INSTANT Clipboard Copy (ONLY for fresh OTP or genuine resend, NEVER on simultaneous dual arrival!)

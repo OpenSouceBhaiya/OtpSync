@@ -81,7 +81,7 @@ class TransparentClipboardActivity : Activity() {
             // ALWAYS write OTP to clipboard so the user is 100% guaranteed it is on their clipboard!
             val clip = ClipData.newPlainText("OTP", code)
             clipboard.setPrimaryClip(clip)
-            Log.d("TransparentClipboard", "Copied OTP to clipboard: $code (isDuplicate: $isDuplicate)")
+            Log.d("TransparentClipboard", "Copied OTP to clipboard: [hidden] (isDuplicate: $isDuplicate)")
 
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                 if (isDuplicate) {

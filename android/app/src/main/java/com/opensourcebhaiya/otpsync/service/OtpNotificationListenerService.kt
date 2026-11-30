@@ -326,8 +326,8 @@ class OtpNotificationListenerService : NotificationListenerService() {
         }
 
         if (extractedOtp != null) {
-            Log.d("OtpNotification", "Found OTP: ${extractedOtp.code} from $packageName (Sender: $resolvedSender)")
-            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "[NOTIF_SUCCESS] Extracted OTP: ${extractedOtp.code} from $packageName (Sender: $resolvedSender, Channel: $finalAccountName)")
+            Log.d("OtpNotification", "Found OTP of length ${extractedOtp.code.length} from $packageName (Sender: $resolvedSender)")
+            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "[NOTIF_SUCCESS] Extracted OTP (Length: ${extractedOtp.code.length}) from $packageName (Sender: $resolvedSender, Channel: $finalAccountName)")
             handleExtractedOtp(extractedOtp, resolvedSender, finalAccountName, packageName, fullText)
         } else {
             val isRedacted = fullText.contains("Sensitive notification content hidden") || title.contains("Sensitive notification content hidden")
@@ -406,14 +406,14 @@ class OtpNotificationListenerService : NotificationListenerService() {
         val status = com.opensourcebhaiya.otpsync.utils.OtpCache.checkNotificationArrival(otpCode, senderName, packageName, finalAccountName)
 
         if (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.SAME_SMS_DUPLICATE) {
-            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "SMS app notification for already-captured SMS OTP $otpCode suppressed.")
-            Log.d("OtpNotification", "SMS app notification for already-captured SMS OTP $otpCode suppressed.")
+            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "SMS app notification for already-captured SMS OTP [hidden] suppressed.")
+            Log.d("OtpNotification", "SMS app notification for already-captured SMS OTP [hidden] suppressed.")
             return
         }
 
         if (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.SIMULTANEOUS_BURST) {
-            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Dual arrival OTP $otpCode from $finalAccountName merged.")
-            Log.d("OtpNotification", "Dual arrival OTP $otpCode from $finalAccountName merged.")
+            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Dual arrival OTP [hidden] from $finalAccountName merged.")
+            Log.d("OtpNotification", "Dual arrival OTP [hidden] from $finalAccountName merged.")
             
             val allSources = com.opensourcebhaiya.otpsync.utils.OtpCache.getSourcesForCode(otpCode)
             val channelText = if (allSources.size > 1) allSources.joinToString(" + ") else finalAccountName
@@ -466,8 +466,8 @@ class OtpNotificationListenerService : NotificationListenerService() {
 
         val isResentDuplicate = (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.RESENT_SAME_CODE)
         if (isResentDuplicate) {
-            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Re-sent identical OTP $otpCode from $senderName detected. Re-copying and broadcasting.")
-            Log.d("OtpNotification", "Re-sent identical OTP $otpCode from $senderName detected.")
+            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Re-sent identical OTP [hidden] from $senderName detected. Re-copying and broadcasting.")
+            Log.d("OtpNotification", "Re-sent identical OTP [hidden] from $senderName detected.")
         }
 
         // 1. INSTANT Clipboard Copy (Sub-millisecond execution, zero DB delay!)

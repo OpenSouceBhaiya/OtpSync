@@ -692,7 +692,7 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
         if (matchedIndex !== -1) {
             const elapsed = now - recentList[matchedIndex].time;
             if (elapsed <= 2500) {
-                console.log(`[OTP Sync] Simultaneous burst of ${otpCode} from ${sender} suppressed (${elapsed}ms).`);
+                console.log(`[OTP Sync] Simultaneous burst of [hidden] from ${sender} suppressed (${elapsed}ms).`);
                 return;
             } else {
                 isResentDuplicate = true;

@@ -2,6 +2,16 @@
 
 function generateUUID() { return crypto.randomUUID(); }
 
+function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 function generateAESKey() {
     const array = new Uint8Array(32);
     crypto.getRandomValues(array);
@@ -134,13 +144,13 @@ function renderOtpHistory() {
             div.innerHTML = `
                 <div style="display:flex;justify-content:space-between;align-items:center;">
                     <div style="display:flex;align-items:center;gap:8px;">
-                        <div class="otp-history-code">${item.otp}</div>
+                        <div class="otp-history-code">${escapeHtml(item.otp)}</div>
                         ${badgeHtml}
                     </div>
                     <div class="otp-copy-btn" title="Copy OTP">${clipboardSvg}</div>
                 </div>
                 <div class="otp-history-meta" style="display:flex;justify-content:space-between;align-items:center;">
-                    <span><span class="otp-history-sender">${item.sender}</span> · <span>${timeAgo(item.time)}</span></span>
+                    <span><span class="otp-history-sender">${escapeHtml(item.sender)}</span> · <span>${timeAgo(item.time)}</span></span>
                     <span id="${timerId}" style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:6px;background:${initialCountdown.color}1A;color:${initialCountdown.color};flex-shrink:0;margin-left:6px;">⏱ ${initialCountdown.text}</span>
                 </div>
             `;
