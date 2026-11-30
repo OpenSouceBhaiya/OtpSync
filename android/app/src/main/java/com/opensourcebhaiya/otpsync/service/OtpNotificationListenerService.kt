@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
+import com.opensourcebhaiya.otpsync.utils.safeBoolean
 
 class OtpNotificationListenerService : NotificationListenerService() {
     private val scope = CoroutineScope(Dispatchers.IO)
@@ -36,16 +37,20 @@ class OtpNotificationListenerService : NotificationListenerService() {
         connectedListener = com.google.firebase.database.FirebaseDatabase.getInstance().getReference(".info/connected")
             .addValueEventListener(object : com.google.firebase.database.ValueEventListener {
                 override fun onDataChange(snapshot: com.google.firebase.database.DataSnapshot) {
-                    val connected = snapshot.getValue(Boolean::class.java) ?: false
-                    if (connected) {
-                        val uuids = settingsManager.getLinkedDevicesMetadata().map { it.id }
-                        if (uuids.isNotEmpty()) {
-                            val enabled = settingsManager.isSyncEnabled()
-                            val status = if (enabled) "active" else "paused"
-                            scope.launch {
-                                com.opensourcebhaiya.otpsync.data.FirebaseManager().updateSyncState(uuids, enabled, status)
+                    try {
+                        val connected = snapshot.safeBoolean()
+                        if (connected) {
+                            val uuids = settingsManager.getLinkedDevicesMetadata().map { it.id }
+                            if (uuids.isNotEmpty()) {
+                                val enabled = settingsManager.isSyncEnabled()
+                                val status = if (enabled) "active" else "paused"
+                                scope.launch {
+                                    com.opensourcebhaiya.otpsync.data.FirebaseManager().updateSyncState(uuids, enabled, status)
+                                }
                             }
                         }
+                    } catch (t: Throwable) {
+                        Log.e("OtpNotification", "Error in .info/connected listener: ${t.message}", t)
                     }
                 }
                 override fun onCancelled(error: com.google.firebase.database.DatabaseError) {}

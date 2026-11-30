@@ -27,6 +27,9 @@ import com.opensourcebhaiya.otpsync.ui.LinkedDevice
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.opensourcebhaiya.otpsync.utils.safeString
+import com.opensourcebhaiya.otpsync.utils.safeBoolean
+import com.opensourcebhaiya.otpsync.utils.safeLong
 
 class FirebaseManager {
     companion object {
@@ -358,13 +361,13 @@ class FirebaseManager {
             return DeviceTargetCandidate(uuid, key, 4, 0L, 0L, 0L, isSystemActive = false)
         }
 
-        val status = snapshot.child("status").getValue(String::class.java)
+        val status = snapshot.child("status").safeString()
         if (status == "terminated" || status == "paused" || status == "inactive") {
             return DeviceTargetCandidate(uuid, key, 4, 0L, 0L, 0L, isSystemActive = false)
         }
 
-        val lastSeen = (snapshot.child("lastSeen").value as? Number)?.toLong() ?: 0L
-        val lastActive = (snapshot.child("lastActive").value as? Number)?.toLong() ?: 0L
+        val lastSeen = snapshot.child("lastSeen").safeLong()
+        val lastActive = snapshot.child("lastActive").safeLong()
 
         // STRICT OFFLINE CHECK: If PC has not sent a heartbeat in the last 20 seconds, it is 100% OFFLINE!
         val isPcOnline = (now - lastSeen in 0..PC_ONLINE_THRESHOLD_MS) && status == "active"
@@ -372,8 +375,8 @@ class FirebaseManager {
             return DeviceTargetCandidate(uuid, key, 4, 0L, lastActive, lastSeen, isSystemActive = false)
         }
 
-        val isIdle = snapshot.child("isIdle").getValue(Boolean::class.java) ?: false
-        val systemState = snapshot.child("systemState").getValue(String::class.java) ?: "active"
+        val isIdle = snapshot.child("isIdle").safeBoolean()
+        val systemState = snapshot.child("systemState").safeString() ?: "active"
         val isDeviceSystemIdle = isIdle || systemState == "idle" || systemState == "locked"
         if (isDeviceSystemIdle) {
             // PC is locked or user is idle — cannot receive OTP
@@ -381,24 +384,24 @@ class FirebaseManager {
         }
 
         // Active domain & open tabs reported by extension
-        val activeDomain = (snapshot.child("activeDomain").getValue(String::class.java) ?: "").lowercase()
-        val activeTitle = (snapshot.child("activeTitle").getValue(String::class.java) ?: "").lowercase()
-        val openDomains = snapshot.child("openDomains").children.mapNotNull { it.getValue(String::class.java)?.lowercase() }
+        val activeDomain = (snapshot.child("activeDomain").safeString() ?: "").lowercase()
+        val activeTitle = (snapshot.child("activeTitle").safeString() ?: "").lowercase()
+        val openDomains = snapshot.child("openDomains").children.mapNotNull { it.safeString()?.lowercase() }
 
         // Check otpIntent (within last 60 seconds)
         val intentSnap = snapshot.child("otpIntent")
-        val intentActive = intentSnap.child("active").getValue(Boolean::class.java) ?: false
-        val intentTs = (intentSnap.child("ts").value as? Number)?.toLong() ?: 0L
-        val intentHost = (intentSnap.child("host").getValue(String::class.java) ?: "").lowercase()
-        val intentTitle = (intentSnap.child("title").getValue(String::class.java) ?: "").lowercase()
+        val intentActive = intentSnap.child("active").safeBoolean()
+        val intentTs = intentSnap.child("ts").safeLong()
+        val intentHost = (intentSnap.child("host").safeString() ?: "").lowercase()
+        val intentTitle = (intentSnap.child("title").safeString() ?: "").lowercase()
         val hasRecentIntent = intentActive && (now - intentTs in 0..FRESH_INTENT_THRESHOLD_MS)
 
         // Check pcLoginActive (within last 60 seconds)
         val loginSnap = snapshot.child("pcLoginActive")
-        val loginActive = loginSnap.child("active").getValue(Boolean::class.java) ?: false
-        val loginTs = (loginSnap.child("ts").value as? Number)?.toLong() ?: 0L
-        val loginHost = (loginSnap.child("host").getValue(String::class.java) ?: "").lowercase()
-        val loginTitle = (loginSnap.child("title").getValue(String::class.java) ?: "").lowercase()
+        val loginActive = loginSnap.child("active").safeBoolean()
+        val loginTs = loginSnap.child("ts").safeLong()
+        val loginHost = (loginSnap.child("host").safeString() ?: "").lowercase()
+        val loginTitle = (loginSnap.child("title").safeString() ?: "").lowercase()
         val hasRecentLogin = loginActive && (now - loginTs in 0..FRESH_INTENT_THRESHOLD_MS)
 
         // Aggregate all domains associated with this PC

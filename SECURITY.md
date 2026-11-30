@@ -61,6 +61,12 @@
 - **Finding**: Enabling R8 minification (`isMinifyEnabled = true`) caused runtime crashes on launch due to reflection, Compose, and Room bindings.
 - **Resolution**: Reverted `isMinifyEnabled = false` and `isShrinkResources = false` to guarantee 100% app stability with zero crashes.
 
+### 6. [HIGH] Firebase Data Parsing Type Crash (HashMap to String)
+- **Location**: `android/app/src/main/java/com/opensourcebhaiya/otpsync/ui/SettingsViewModel.kt`, `FirebaseManager.kt`, `OtpNotificationListenerService.kt`
+- **Vulnerability**: Calling `DataSnapshot.getValue(String::class.java)` threw `DatabaseException: Failed to convert value of type java.util.HashMap to String` whenever a remote device node contained a nested object or map instead of a primitive string, causing an instant unhandled crash on the main thread.
+- **Fixed On**: 2026-11-30
+- **Action**: Created `FirebaseSafeExtensions.kt` providing `safeString()`, `safeBoolean()`, and `safeLong()` which safely handle arbitrary HashMaps, objects, strings, numbers, and nulls without throwing `DatabaseException`. Wrapped all `onDataChange` callbacks in resilient `try-catch` blocks.
+
 ---
 
 ## Open Items / Needs User Decision
@@ -71,3 +77,4 @@
 ## Mistakes Never to Repeat
 - **Never enable R8 minification (`isMinifyEnabled = true`) on this codebase**: R8 strips critical Kotlin reflection and Compose/Room metadata, causing immediate crash-on-launch loops. Keep `isMinifyEnabled = false`.
 - **Never reinvent or replace the existing crash reporter**: The app already has a dedicated "Report to Developer" crash dialog in `MainActivity.kt`. Never create redundant crash activities or application wrappers.
+- **Never call raw `DataSnapshot.getValue(Class)` without safe fallbacks**: Remote Firebase RTDB fields may occasionally receive HashMaps or unexpected types from extensions or APIs. Always use `safeString()`, `safeBoolean()`, and `safeLong()`, and protect all `ValueEventListener.onDataChange` listeners with `try-catch`.

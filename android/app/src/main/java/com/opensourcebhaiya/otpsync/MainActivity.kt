@@ -96,20 +96,7 @@ class MainActivity : FragmentActivity() {
         
         // --- GLOBAL CRASH REPORTER ---
         val crashPrefs = getSharedPreferences("crash_logs", android.content.Context.MODE_PRIVATE)
-        val currentVersionCode = try {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                packageManager.getPackageInfo(packageName, 0).longVersionCode
-            } else {
-                @Suppress("DEPRECATION")
-                packageManager.getPackageInfo(packageName, 0).versionCode.toLong()
-            }
-        } catch (_: Exception) { 1L }
-
-        // Clear crash log if it came from a previous version build
-        val crashVersionCode = crashPrefs.getLong("crash_version_code", -1L)
-        if (crashVersionCode != -1L && crashVersionCode != currentVersionCode) {
-            crashPrefs.edit().remove("last_crash").remove("crash_version_code").apply()
-        }
+        val lastCrash = crashPrefs.getString("last_crash", null)
 
         Thread.setDefaultUncaughtExceptionHandler { thread, exception ->
             val stackTrace = android.util.Log.getStackTraceString(exception)
@@ -122,43 +109,49 @@ class MainActivity : FragmentActivity() {
             } catch (_: Exception) {}
             crashPrefs.edit()
                 .putString("last_crash", stackTrace)
-                .putLong("crash_version_code", currentVersionCode)
                 .commit()
             
-            // Kill the process so Android doesn't show the generic ANR/Crash dialog
+            // Kill the process cleanly so Android doesn't show generic ANR dialog
             android.os.Process.killProcess(android.os.Process.myPid())
             System.exit(1)
         }
         
-        settingsManager.incrementAppOpenCount()
+        // Wrap non-critical startup tasks in try-catch so they never block UI or crash dialog display
+        try {
+            settingsManager.incrementAppOpenCount()
 
-        // Self-heal: Ensure sync engine is active by default so OTP extraction is always running
-        if (!settingsManager.isSyncEnabled()) {
-            settingsManager.setSyncEnabled(true)
-        }
-
-        // Revive & rebind NotificationListenerService in case Android OS disconnected it after APK update
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-            try {
-                val componentName = android.content.ComponentName(this, com.opensourcebhaiya.otpsync.service.OtpNotificationListenerService::class.java)
-                android.service.notification.NotificationListenerService.requestRebind(componentName)
-                android.util.Log.d("MainActivity", "Requested rebind for OtpNotificationListenerService")
-            } catch (e: Exception) {
-                android.util.Log.w("MainActivity", "NotificationListenerService requestRebind failed: ${e.message}")
+            // Self-heal: Ensure sync engine is active by default so OTP extraction is always running
+            if (!settingsManager.isSyncEnabled()) {
+                settingsManager.setSyncEnabled(true)
             }
-        }
-        
-        if (settingsManager.isConfigured() && settingsManager.isSyncEnabled()) {
-            com.opensourcebhaiya.otpsync.service.ServiceHelper.startForegroundService(this)
-        }
-        currentIntent.value = intent
-        setContent {
-            var isUnlocked by remember { mutableStateOf(!settingsManager.isBiometricLockEnabled()) }
-            var authError by remember { mutableStateOf<String?>(null) }
-            val intentState by currentIntent.collectAsState()
+
+            // Revive & rebind NotificationListenerService in case Android OS disconnected it after APK update
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                try {
+                    val componentName = android.content.ComponentName(this, com.opensourcebhaiya.otpsync.service.OtpNotificationListenerService::class.java)
+                    android.service.notification.NotificationListenerService.requestRebind(componentName)
+                    android.util.Log.d("MainActivity", "Requested rebind for OtpNotificationListenerService")
+                } catch (e: Exception) {
+                    android.util.Log.w("MainActivity", "NotificationListenerService requestRebind failed: ${e.message}")
+                }
+            }
             
-            val lastCrash = crashPrefs.getString("last_crash", null)
-            var showCrashDialog by remember { mutableStateOf(lastCrash != null) }
+            if (settingsManager.isConfigured() && settingsManager.isSyncEnabled()) {
+                com.opensourcebhaiya.otpsync.service.ServiceHelper.startForegroundService(this)
+            }
+        } catch (t: Throwable) {
+            android.util.Log.e("MainActivity", "Non-fatal error in startup tasks: ${t.message}", t)
+        }
+
+        currentIntent.value = intent
+
+        try {
+            setContent {
+                var isUnlocked by remember { mutableStateOf(!settingsManager.isBiometricLockEnabled()) }
+                var authError by remember { mutableStateOf<String?>(null) }
+                val intentState by currentIntent.collectAsState()
+                
+                var showCrashDialog by remember { mutableStateOf(lastCrash != null) }
 
             OtpSyncTheme {
                 if (showCrashDialog && lastCrash != null) {
@@ -395,6 +388,64 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             }
+        }
+    } catch (t: Throwable) {
+            android.util.Log.e("MainActivity", "Compose setContent failed to render", t)
+            val activeCrash = lastCrash ?: android.util.Log.getStackTraceString(t)
+            showNativeCrashDialog(activeCrash, crashPrefs)
+        }
+    }
+
+    private fun showNativeCrashDialog(crashLog: String, crashPrefs: android.content.SharedPreferences) {
+        try {
+            val scrollView = android.widget.ScrollView(this).apply {
+                setPadding(40, 20, 40, 20)
+            }
+            val textView = android.widget.TextView(this).apply {
+                text = crashLog
+                setTextIsSelectable(true)
+                textSize = 12f
+                setTextColor(android.graphics.Color.LTGRAY)
+                setBackgroundColor(android.graphics.Color.parseColor("#1E1926"))
+                setPadding(24, 24, 24, 24)
+            }
+            scrollView.addView(textView)
+
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Oops! OTP Sync hit a bump \uD83D\uDE1E")
+                .setMessage("The app encountered an error. Please report it so we can fix it immediately!\n\n\"Every bug is a feature waiting to be born.\" \uD83D\uDE80")
+                .setView(scrollView)
+                .setCancelable(false)
+                .setPositiveButton("Report to Developer") { _, _ ->
+                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Crash Log", crashLog))
+                    
+                    val subject = "Crash Report: OTP Sync Android"
+                    val body = "Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})\n\nCrash Log:\n$crashLog"
+                    val uriText = "mailto:bug-report@opensourcebhaiya.com?" +
+                        "subject=" + android.net.Uri.encode(subject) +
+                        "&body=" + android.net.Uri.encode(body)
+                    val emailIntent = Intent(Intent.ACTION_SENDTO).apply {
+                        data = android.net.Uri.parse(uriText)
+                    }
+                    try {
+                        startActivity(Intent.createChooser(emailIntent, "Send crash report..."))
+                    } catch (_: Exception) {}
+                    crashPrefs.edit().remove("last_crash").commit()
+                    finish()
+                }
+                .setNeutralButton("Copy Crash Log") { _, _ ->
+                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Crash Log", crashLog))
+                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(this, "Crash log copied to clipboard!", android.widget.Toast.LENGTH_LONG)
+                }
+                .setNegativeButton("Dismiss") { _, _ ->
+                    crashPrefs.edit().remove("last_crash").commit()
+                    finish()
+                }
+                .show()
+        } catch (e: Exception) {
+            android.util.Log.e("MainActivity", "Failed to show native crash dialog: ${e.message}")
         }
     }
 }

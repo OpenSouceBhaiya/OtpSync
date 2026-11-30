@@ -14,6 +14,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.tasks.await
 
 import com.opensourcebhaiya.otpsync.data.FirebaseManager
+import com.opensourcebhaiya.otpsync.utils.safeString
+import com.opensourcebhaiya.otpsync.utils.safeBoolean
+import com.opensourcebhaiya.otpsync.utils.safeLong
 
 class SettingsViewModel(
     private val context: android.content.Context,
@@ -107,8 +110,8 @@ class SettingsViewModel(
                     try {
                         val snapshot = firebaseManager.devicesRef.child(uuid).get().await()
                         if (snapshot.exists()) {
-                            val ls = (snapshot.child("lastSeen").value as? Number)?.toLong() ?: 0L
-                            val st = snapshot.child("status").getValue(String::class.java) ?: "active"
+                            val ls = snapshot.child("lastSeen").safeLong()
+                            val st = snapshot.child("status").safeString() ?: "active"
                             val isAlive = ls > 0L && (nowTime - ls <= com.opensourcebhaiya.otpsync.data.FirebaseManager.PC_ONLINE_THRESHOLD_MS) && st == "active"
                             val calculatedStatus = if (st == "terminated") "terminated" else if (isAlive) "active" else "inactive"
                             if (dev.status != calculatedStatus) {
@@ -126,52 +129,56 @@ class SettingsViewModel(
         for (uuid in uuids) {
             firebaseManager.devicesRef.child(uuid).addValueEventListener(object : com.google.firebase.database.ValueEventListener {
                 override fun onDataChange(snapshot: com.google.firebase.database.DataSnapshot) {
-                    if (!snapshot.exists()) {
-                        // Device deleted by extension!
-                        settingsManager.removeLinkedDeviceKey(uuid)
-                        refreshLinkedDevices()
-                        checkForegroundServiceStatePublic()
-                    } else {
-                        val status = snapshot.child("status").getValue(String::class.java)
-                        val name = snapshot.child("name").getValue(String::class.java)
-                        val lastOtp = snapshot.child("lastOtpCapturedTime").getValue(String::class.java)
-                        val lastSeen = (snapshot.child("lastSeen").value as? Number)?.toLong() ?: 0L
-                        val lastActive = (snapshot.child("lastActive").value as? Number)?.toLong() ?: 0L
-                        val pcLoginActive = snapshot.child("pcLoginActive").child("active").getValue(Boolean::class.java) ?: false
-                        val pcLoginTs = (snapshot.child("pcLoginActive").child("ts").value as? Number)?.toLong() ?: 0L
-                        
-                        val now = System.currentTimeMillis()
-                        val isOnline = lastSeen > 0L && (now - lastSeen <= com.opensourcebhaiya.otpsync.data.FirebaseManager.PC_ONLINE_THRESHOLD_MS) && status == "active"
-                        
-                        val finalStatus = if (status == "terminated") {
-                            "terminated"
-                        } else if (isOnline) {
-                            "active"
-                        } else {
-                            "inactive"
-                        }
-                        
-                        val oldStatus = settingsManager.getLinkedDevicesMetadata().find { it.id == uuid }?.status
-                        var changed = false
-                        if (finalStatus != null) {
-                            settingsManager.updateLinkedDeviceStatus(uuid, finalStatus)
-                            if (oldStatus == "inactive" && finalStatus == "active") {
-                                val sdf = java.text.SimpleDateFormat("hh:mm a", java.util.Locale.getDefault())
-                                settingsManager.updateLinkedDeviceLastOtpTime(uuid, sdf.format(java.util.Date()))
-                            }
-                            changed = true
-                        }
-                        if (name != null) {
-                            settingsManager.updateLinkedDeviceName(uuid, name)
-                            changed = true
-                        }
-                        if (lastOtp != null) {
-                            settingsManager.updateLinkedDeviceLastOtpTime(uuid, lastOtp)
-                            changed = true
-                        }
-                        if (changed) {
+                    try {
+                        if (!snapshot.exists()) {
+                            // Device deleted by extension!
+                            settingsManager.removeLinkedDeviceKey(uuid)
                             refreshLinkedDevices()
+                            checkForegroundServiceStatePublic()
+                        } else {
+                            val status = snapshot.child("status").safeString()
+                            val name = snapshot.child("name").safeString()
+                            val lastOtp = snapshot.child("lastOtpCapturedTime").safeString()
+                            val lastSeen = snapshot.child("lastSeen").safeLong()
+                            val lastActive = snapshot.child("lastActive").safeLong()
+                            val pcLoginActive = snapshot.child("pcLoginActive").child("active").safeBoolean()
+                            val pcLoginTs = snapshot.child("pcLoginActive").child("ts").safeLong()
+                            
+                            val now = System.currentTimeMillis()
+                            val isOnline = lastSeen > 0L && (now - lastSeen <= com.opensourcebhaiya.otpsync.data.FirebaseManager.PC_ONLINE_THRESHOLD_MS) && status == "active"
+                            
+                            val finalStatus = if (status == "terminated") {
+                                "terminated"
+                            } else if (isOnline) {
+                                "active"
+                            } else {
+                                "inactive"
+                            }
+                            
+                            val oldStatus = settingsManager.getLinkedDevicesMetadata().find { it.id == uuid }?.status
+                            var changed = false
+                            if (finalStatus != null) {
+                                settingsManager.updateLinkedDeviceStatus(uuid, finalStatus)
+                                if (oldStatus == "inactive" && finalStatus == "active") {
+                                    val sdf = java.text.SimpleDateFormat("hh:mm a", java.util.Locale.getDefault())
+                                    settingsManager.updateLinkedDeviceLastOtpTime(uuid, sdf.format(java.util.Date()))
+                                }
+                                changed = true
+                            }
+                            if (name != null) {
+                                settingsManager.updateLinkedDeviceName(uuid, name)
+                                changed = true
+                            }
+                            if (lastOtp != null) {
+                                settingsManager.updateLinkedDeviceLastOtpTime(uuid, lastOtp)
+                                changed = true
+                            }
+                            if (changed) {
+                                refreshLinkedDevices()
+                            }
                         }
+                    } catch (t: Throwable) {
+                        android.util.Log.e("SettingsViewModel", "Error in device onDataChange: ${t.message}", t)
                     }
                 }
                 override fun onCancelled(error: com.google.firebase.database.DatabaseError) {}
@@ -210,60 +217,64 @@ class SettingsViewModel(
             if (!deviceListeners.containsKey(uuid)) {
                 val listener = object : com.google.firebase.database.ValueEventListener {
                     override fun onDataChange(snapshot: com.google.firebase.database.DataSnapshot) {
-                        if (!snapshot.exists()) {
-                            settingsManager.removeLinkedDeviceKey(uuid)
-                            refreshLinkedDevices()
-                            checkForegroundServiceStatePublic()
-                        } else {
-                            val status = snapshot.child("status").getValue(String::class.java)
-                            val name = snapshot.child("name").getValue(String::class.java)
-                            val lastOtp = snapshot.child("lastOtpCapturedTime").getValue(String::class.java)
-                            val lastSeen = (snapshot.child("lastSeen").value as? Number)?.toLong() ?: 0L
-                            val lastActive = (snapshot.child("lastActive").value as? Number)?.toLong() ?: 0L
-                            val pcLoginActive = snapshot.child("pcLoginActive").child("active").getValue(Boolean::class.java) ?: false
-                            val pcLoginTs = (snapshot.child("pcLoginActive").child("ts").value as? Number)?.toLong() ?: 0L
-                            
-                            val now = System.currentTimeMillis()
-                            val isOnline = lastSeen > 0L && (now - lastSeen <= com.opensourcebhaiya.otpsync.data.FirebaseManager.PC_ONLINE_THRESHOLD_MS) && status == "active"
-                            
-                            val finalStatus = if (status == "terminated") {
-                                "terminated"
-                            } else if (isOnline) {
-                                "active"
-                            } else {
-                                "inactive"
-                            }
-                            
-                            if (finalStatus == "terminated") {
-                                settingsManager.updateLinkedDeviceStatus(uuid, "terminated")
+                        try {
+                            if (!snapshot.exists()) {
+                                settingsManager.removeLinkedDeviceKey(uuid)
                                 refreshLinkedDevices()
-                                return
-                            }
-                            
-                            val oldStatus = settingsManager.getLinkedDevicesMetadata().find { it.id == uuid }?.status
-                            var changed = false
-                            if (finalStatus != null) {
-                                settingsManager.updateLinkedDeviceStatus(uuid, finalStatus)
-                                if (oldStatus == "inactive" && finalStatus == "active") {
-                                    val sdf = java.text.SimpleDateFormat("hh:mm a", java.util.Locale.getDefault())
-                                    settingsManager.updateLinkedDeviceLastOtpTime(uuid, sdf.format(java.util.Date()))
+                                checkForegroundServiceStatePublic()
+                            } else {
+                                val status = snapshot.child("status").safeString()
+                                val name = snapshot.child("name").safeString()
+                                val lastOtp = snapshot.child("lastOtpCapturedTime").safeString()
+                                val lastSeen = snapshot.child("lastSeen").safeLong()
+                                val lastActive = snapshot.child("lastActive").safeLong()
+                                val pcLoginActive = snapshot.child("pcLoginActive").child("active").safeBoolean()
+                                val pcLoginTs = snapshot.child("pcLoginActive").child("ts").safeLong()
+                                
+                                val now = System.currentTimeMillis()
+                                val isOnline = lastSeen > 0L && (now - lastSeen <= com.opensourcebhaiya.otpsync.data.FirebaseManager.PC_ONLINE_THRESHOLD_MS) && status == "active"
+                                
+                                val finalStatus = if (status == "terminated") {
+                                    "terminated"
+                                } else if (isOnline) {
+                                    "active"
+                                } else {
+                                    "inactive"
                                 }
-                                changed = true
-                            }
-                            if (name != null) {
-                                settingsManager.updateLinkedDeviceName(uuid, name)
-                                changed = true
-                            }
-                            if (lastOtp != null) {
-                                settingsManager.updateLinkedDeviceLastOtpTime(uuid, lastOtp)
-                                changed = true
-                            }
-                            if (changed) {
-                                val currentDevices = settingsManager.getLinkedDevicesMetadata()
-                                if (_linkedDevices.value != currentDevices) {
-                                    _linkedDevices.value = currentDevices
+                                
+                                if (finalStatus == "terminated") {
+                                    settingsManager.updateLinkedDeviceStatus(uuid, "terminated")
+                                    refreshLinkedDevices()
+                                    return
+                                }
+                                
+                                val oldStatus = settingsManager.getLinkedDevicesMetadata().find { it.id == uuid }?.status
+                                var changed = false
+                                if (finalStatus != null) {
+                                    settingsManager.updateLinkedDeviceStatus(uuid, finalStatus)
+                                    if (oldStatus == "inactive" && finalStatus == "active") {
+                                        val sdf = java.text.SimpleDateFormat("hh:mm a", java.util.Locale.getDefault())
+                                        settingsManager.updateLinkedDeviceLastOtpTime(uuid, sdf.format(java.util.Date()))
+                                    }
+                                    changed = true
+                                }
+                                if (name != null) {
+                                    settingsManager.updateLinkedDeviceName(uuid, name)
+                                    changed = true
+                                }
+                                if (lastOtp != null) {
+                                    settingsManager.updateLinkedDeviceLastOtpTime(uuid, lastOtp)
+                                    changed = true
+                                }
+                                if (changed) {
+                                    val currentDevices = settingsManager.getLinkedDevicesMetadata()
+                                    if (_linkedDevices.value != currentDevices) {
+                                        _linkedDevices.value = currentDevices
+                                    }
                                 }
                             }
+                        } catch (t: Throwable) {
+                            android.util.Log.e("SettingsViewModel", "Error in device listener onDataChange: ${t.message}", t)
                         }
                     }
                     override fun onCancelled(error: com.google.firebase.database.DatabaseError) {}

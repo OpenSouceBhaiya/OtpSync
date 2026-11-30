@@ -49,7 +49,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
         const pt = changes.pendingToast.newValue;
         if (pt && pt.showUntil && pt.showUntil > Date.now()) {
             if (document.hidden) return; // Strict: NEVER render on background tabs
-            renderPinnedToast(pt.otp, pt.sender, pt.showUntil, Boolean(pt.isDuplicate), false);
+            const isNewToast = !changes.pendingToast.oldValue || changes.pendingToast.oldValue.otp !== pt.otp;
+            renderPinnedToast(pt.otp, pt.sender, pt.showUntil, Boolean(pt.isDuplicate), isNewToast);
         } else {
             dismissToast(false);
         }
@@ -155,6 +156,14 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
             if (senderEl) senderEl.textContent = toastSender;
             if (isDuplicate) toast.dataset.duplicate = 'true';
             toast.dataset.showUntil = showUntil.toString();
+
+            if (shouldSlideIn && !toast.classList.contains('show')) {
+                requestAnimationFrame(() => {
+                    requestAnimationFrame(() => {
+                        toast.classList.add('show');
+                    });
+                });
+            }
 
             if (currentToastTimer) clearTimeout(currentToastTimer);
             currentToastTimer = setTimeout(() => {
