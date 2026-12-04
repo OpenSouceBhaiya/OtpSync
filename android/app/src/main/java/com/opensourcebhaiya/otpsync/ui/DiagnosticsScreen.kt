@@ -142,7 +142,7 @@ fun DiagnosticsScreen(
             return
         }
         val startTime = System.currentTimeMillis()
-        FileLogger.log(context, "[MANUAL_TEST] Triggered extraction test on: \"${testInputText.take(120)}\"")
+        FileLogger.log(context, "[MANUAL_TEST] Triggered extraction test (length=${testInputText.length})")
         val res = OtpExtractor.extractOtp(context, "MANUAL-TEST", testInputText, null, startTime)
         testResultExtraction = res
         testResultHasRun = true

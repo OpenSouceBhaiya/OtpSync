@@ -241,7 +241,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
         
         val isTruecaller = packageName.contains("truecaller")
         val isSmsApp = !isTruecaller && (packageName.contains("messaging") || packageName.contains("mms") || packageName.contains(".sms") || packageName.contains("telephony") || packageName.contains("message"))
-        com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Notification Received - Pkg: $packageName, Title: $title, Text length: ${fullText.length}, MessagingCount: ${messagingTexts.size}, ActionsCount: ${actionTitles.size}")
+        com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Notification Received - Pkg: $packageName, TitleLen: ${title.length}, TextLen: ${fullText.length}, MessagingCount: ${messagingTexts.size}, ActionsCount: ${actionTitles.size}")
 
         var resolvedSender = title.takeIf { it.isNotBlank() }
             ?: conversationTitle.takeIf { it.isNotBlank() }
@@ -257,7 +257,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
                 val res = OtpExtractor.extractOtp(this, resolvedSender, mText, null, System.currentTimeMillis())
                 if (res != null) {
                     extractedOtp = res
-                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in messagingText: ${res.code}")
+                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in messagingText (length: ${res.code.length})")
                     break
                 }
             }
@@ -267,13 +267,13 @@ class OtpNotificationListenerService : NotificationListenerService() {
         if (extractedOtp == null && bigText.isNotBlank()) {
             extractedOtp = OtpExtractor.extractOtp(this, resolvedSender, bigText, null, System.currentTimeMillis())
             if (extractedOtp != null) {
-                com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in bigText: ${extractedOtp.code}")
+                com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in bigText (length: ${extractedOtp.code.length})")
             }
         }
         if (extractedOtp == null && text.isNotBlank() && text != bigText) {
             extractedOtp = OtpExtractor.extractOtp(this, resolvedSender, text, null, System.currentTimeMillis())
             if (extractedOtp != null) {
-                com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in text: ${extractedOtp.code}")
+                com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in text (length: ${extractedOtp.code.length})")
             }
         }
 
@@ -287,7 +287,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     if (!lineSender.isNullOrBlank()) {
                         resolvedSender = lineSender
                     }
-                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in grouped line: ${res.code} (Resolved Sender: $resolvedSender)")
+                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in grouped line (length: ${res.code.length}, Resolved Sender: $resolvedSender)")
                     break
                 }
             }
@@ -299,7 +299,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
                 val res = OtpExtractor.extractOtp(this, resolvedSender, aTitle, null, System.currentTimeMillis())
                 if (res != null) {
                     extractedOtp = res
-                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in action button: ${res.code} (\"$aTitle\")")
+                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in action button (length: ${res.code.length})")
                     break
                 }
             }
@@ -331,16 +331,16 @@ class OtpNotificationListenerService : NotificationListenerService() {
         }
 
         if (extractedOtp != null) {
-            Log.d("OtpNotification", "Found OTP of length ${extractedOtp.code.length} from $packageName (Sender: $resolvedSender)")
-            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "[NOTIF_SUCCESS] Extracted OTP (Length: ${extractedOtp.code.length}) from $packageName (Sender: $resolvedSender, Channel: $finalAccountName)")
+            val safeResolvedSender = com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(resolvedSender)
+            Log.d("OtpNotification", "Found OTP of length ${extractedOtp.code.length} from $packageName (Sender: $safeResolvedSender)")
+            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "[NOTIF_SUCCESS] Extracted OTP (Length: ${extractedOtp.code.length}) from $packageName (Sender: $safeResolvedSender, Channel: $finalAccountName)")
             handleExtractedOtp(extractedOtp, resolvedSender, finalAccountName, packageName, fullText)
         } else {
             val isRedacted = fullText.contains("Sensitive notification content hidden") || title.contains("Sensitive notification content hidden")
             if (isRedacted) {
                 com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "REDACTION DETECTED! OS blocked notification content (Android 15+ restricted). Pkg: $packageName")
             }
-            val snippet = fullText.take(150).replace("\n", " ")
-            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "[NOTIF_FAIL] No OTP recognized in notification from $packageName. Snippet: \"$snippet\"")
+            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "[NOTIF_FAIL] No OTP recognized in notification from $packageName (length: ${fullText.length})")
             if (isSmsApp) {
                 trySmsInboxFallback(packageName, delayMs = if (isRedacted) 1000 else 500)
             }
@@ -386,12 +386,12 @@ class OtpNotificationListenerService : NotificationListenerService() {
                         val body = c.getString(c.getColumnIndexOrThrow("body")) ?: ""
                         val date = c.getLong(c.getColumnIndexOrThrow("date"))
                         
-                        com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "Fallback check [$uri]: $address - ${currentT - date}ms ago")
+                        com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "Fallback check [$uri]: ${com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(address)} - ${currentT - date}ms ago")
                         
                         if (kotlin.math.abs(currentT - date) < 600_000L) { // Consider SMS received in the last 10 minutes (resilient to carrier clock skew)
                             val fallbackOtp = OtpExtractor.extractOtp(this@OtpNotificationListenerService, address, body, null, date)
                             if (fallbackOtp != null) {
-                                com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "Success! Instant fallback extracted SMS OTP: ${fallbackOtp.code} from $address")
+                                com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "Success! Instant fallback extracted SMS OTP (length: ${fallbackOtp.code.length}) from ${com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(address)}")
                                 handleExtractedOtp(fallbackOtp, address, "SMS", sourcePkg, body)
                                 return true
                             }
@@ -471,8 +471,9 @@ class OtpNotificationListenerService : NotificationListenerService() {
 
         val isResentDuplicate = (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.RESENT_SAME_CODE)
         if (isResentDuplicate) {
-            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Re-sent identical OTP [hidden] from $senderName detected. Re-copying and broadcasting.")
-            Log.d("OtpNotification", "Re-sent identical OTP [hidden] from $senderName detected.")
+            val safeSender = com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(senderName)
+            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Re-sent identical OTP [hidden] from $safeSender detected. Re-copying and broadcasting.")
+            Log.d("OtpNotification", "Re-sent identical OTP [hidden] from $safeSender detected.")
         }
 
         // 1. INSTANT Clipboard Copy (Sub-millisecond execution, zero DB delay!)

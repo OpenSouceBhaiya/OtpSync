@@ -6,63 +6,113 @@ import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
-import kotlinx.coroutines.tasks.await
-import javax.crypto.Cipher
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
-import java.security.SecureRandom
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import com.opensourcebhaiya.otpsync.utils.safeBoolean
+import com.opensourcebhaiya.otpsync.utils.safeLong
+import com.opensourcebhaiya.otpsync.utils.safeString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import com.opensourcebhaiya.otpsync.ui.LinkedDevice
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import com.opensourcebhaiya.otpsync.utils.safeString
-import com.opensourcebhaiya.otpsync.utils.safeBoolean
-import com.opensourcebhaiya.otpsync.utils.safeLong
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 class FirebaseManager {
     companion object {
-        const val PC_ONLINE_THRESHOLD_MS = 20_000L // 20 seconds! (Extension pulses every 8s)
-        const val FRESH_INTENT_THRESHOLD_MS = 45_000L // 45 seconds for explicit user intent on PC
+        const val PC_ONLINE_THRESHOLD_MS = OtpTargetRouter.PC_ONLINE_THRESHOLD_MS
+        const val FRESH_INTENT_THRESHOLD_MS = OtpTargetRouter.FRESH_INTENT_THRESHOLD_MS
+        private const val RTDB_BASE_URL = "https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app"
+        private val UUID_SAFE_REGEX = Regex("^[a-zA-Z0-9_-]{10,64}$")
+
+        @Volatile
+        var serverTimeOffsetMs: Long = 0L
+            private set
+
+        @Volatile
+        private var offsetListenerRegistered = false
+
+        private val httpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(2500, TimeUnit.MILLISECONDS)
+                .readTimeout(2500, TimeUnit.MILLISECONDS)
+                .writeTimeout(2500, TimeUnit.MILLISECONDS)
+                .build()
+        }
+
+        fun getServerNow(): Long = System.currentTimeMillis() + serverTimeOffsetMs
+
+        fun updateOffsetFromHttpDate(dateHeader: String?) {
+            if (dateHeader.isNullOrBlank()) return
+            try {
+                val rfcFormat = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
+                val serverDate = rfcFormat.parse(dateHeader)
+                if (serverDate != null) {
+                    serverTimeOffsetMs = serverDate.time - System.currentTimeMillis()
+                }
+            } catch (_: Exception) {}
+        }
     }
 
     private val managerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val database = FirebaseDatabase.getInstance()
-    
-    // The node where we push encrypted OTPs. Keyed by PC UUID.
+
     val otpsRef = database.getReference("otps")
-    // The node where we track linked devices (PCs).
     val devicesRef = database.getReference("devices")
 
-    private val _linkedDevices = MutableStateFlow<List<LinkedDevice>>(emptyList())
-    val linkedDevices: StateFlow<List<LinkedDevice>> = _linkedDevices.asStateFlow()
+    private val _linkedDevices = MutableStateFlow<List<com.opensourcebhaiya.otpsync.ui.LinkedDevice>>(emptyList())
+    val linkedDevices: StateFlow<List<com.opensourcebhaiya.otpsync.ui.LinkedDevice>> = _linkedDevices.asStateFlow()
 
-    // Removed global listener for performance/security. Listeners should be per-UUID.
+    init {
+        ensureServerTimeSync()
+    }
 
-    /**
-     * Terminate a session (Thanos snap)
-     */
+    private fun ensureServerTimeSync() {
+        if (offsetListenerRegistered) return
+        offsetListenerRegistered = true
+        try {
+            database.getReference(".info/serverTimeOffset")
+                .addValueEventListener(object : ValueEventListener {
+                    override fun onDataChange(snapshot: DataSnapshot) {
+                        val offset = snapshot.safeLong(0L)
+                        if (snapshot.exists()) {
+                            serverTimeOffsetMs = offset
+                        }
+                    }
+
+                    override fun onCancelled(error: DatabaseError) {}
+                })
+        } catch (e: Exception) {
+            offsetListenerRegistered = false
+            Log.w("FirebaseManager", "Server time offset sync failed: ${e.message}")
+        }
+    }
+
     suspend fun removeDevice(uuid: String) {
-        // Delete from Firebase
         devicesRef.child(uuid).removeValue().await()
-        // Also delete any pending OTPs for this device
         otpsRef.child(uuid).removeValue().await()
     }
 
-    /**
-     * Link a new PC (metadata only to Firebase, key goes to EncryptedSharedPreferences)
-     */
     suspend fun linkDeviceMetadata(uuid: String, name: String, browser: String, accountName: String? = null, language: String? = "en") {
         val dateLinked = SimpleDateFormat("MMM dd 'at' h:mm a", Locale.getDefault()).format(Date())
         val publicDeviceData = mutableMapOf<String, Any>(
@@ -113,129 +163,9 @@ class FirebaseManager {
     }
 
     /**
-     * Encrypt and send an OTP to all linked PCs immediately without latency.
-     * Returns true if the OTP was sent to at least one linked PC.
+     * Multi-signal intelligent OTP dispatcher with cold-wake REST fast-path,
+     * server-synced timestamps, and zero-leakage target selection.
      */
-    data class DeviceTargetCandidate(
-        val uuid: String,
-        val keyBase64: String,
-        val tier: Int, // 1 = Explicit Intent/Login/Domain Match, 2 = Active Interaction/Focus, 3 = Standby/Heartbeat, 4 = Cold
-        val score: Long,
-        val lastActive: Long = 0L,
-        val lastSeen: Long = 0L,
-        val hasRequestedOtp: Boolean = false,
-        val hasDomainMatch: Boolean = false,
-        val isSystemActive: Boolean = true,
-        val matchedToken: String = "",
-        val hasRecentIntent: Boolean = false
-    )
-
-    /**
-     * Intelligent Multi-Device Target Routing:
-     * - Tier 1: Devices with domain/brand match or active OTP intent/login page open
-     * - Tier 2: Devices with foreground focus or recent keyboard/mouse activity (within 3 min)
-     * - Tier 3: Devices on standby with recent heartbeat (seen in last 5 min)
-     * - Phone Priority: If all PCs are idle/asleep and NO PC requested the OTP, keep OTP strictly on phone.
-     */
-    private val shorthandMap = mapOf(
-        "airtl" to "airtel",
-        "artltv" to "airtel",
-        "artl" to "airtel",
-        "atlsms" to "airtel",
-        "artel" to "airtel",
-        "airtel" to "airtel",
-        "xstream" to "airtel",
-        "airtelxstream" to "airtel",
-        "icicib" to "icici",
-        "icici" to "icici",
-        "hdfcbk" to "hdfc",
-        "hdfc" to "hdfc",
-        "sbinb" to "sbi",
-        "sbi" to "sbi",
-        "axisbk" to "axis",
-        "axis" to "axis",
-        "kotakb" to "kotak",
-        "kotak" to "kotak",
-        "pnb" to "pnb",
-        "bob" to "bob",
-        "idbi" to "idbi",
-        "amzn" to "amazon",
-        "amznin" to "amazon",
-        "amazon" to "amazon",
-        "flpkrt" to "flipkart",
-        "flipkart" to "flipkart",
-        "swgy" to "swiggy",
-        "swiggy" to "swiggy",
-        "zmto" to "zomato",
-        "zomato" to "zomato",
-        "pytm" to "paytm",
-        "paytm" to "paytm",
-        "myntra" to "myntra",
-        "tatasky" to "tataplay",
-        "tmango" to "tataplay",
-        "tata" to "tataplay",
-        "tataplay" to "tataplay",
-        "tataneu" to "tataneu",
-        "jio" to "jio",
-        "jiofbr" to "jio",
-        "jiopay" to "jio",
-        "cred" to "cred",
-        "credcl" to "cred",
-        "zerodh" to "zerodha",
-        "zerodha" to "zerodha",
-        "groww" to "groww",
-        "upstox" to "upstox",
-        "uber" to "uber",
-        "ola" to "ola",
-        "irctc" to "irctc",
-        "zepto" to "zepto",
-        "blinkt" to "blinkit",
-        "blinkit" to "blinkit",
-        "bigbsk" to "bigbasket",
-        "meesho" to "meesho",
-        "nykaa" to "nykaa"
-    )
-
-    private fun extractBrandTokens(sender: String, body: String): Set<String> {
-        val tokens = mutableSetOf<String>()
-
-        // 1. Clean sender: "AD-AIRTEL" -> "airtel", "VK-ICICI" -> "icici", "AX-TMANGO-S" -> "tmango", "tataplay", "578021"
-        val cleanSender = sender.lowercase().replace(Regex("[^a-z0-9]"), " ")
-        for (part in cleanSender.split(" ")) {
-            if (part.length >= 3 && part !in setOf("sms", "otp", "code", "app", "txt", "msg", "verif", "alert", "notice", "info")) {
-                tokens.add(part)
-                shorthandMap[part]?.let { tokens.add(it) }
-                // Handle common prefixes like 't' for Tata (e.g. tmango -> mango, tataplay)
-                if (part.startsWith("t") && part.length >= 5) {
-                    val stripped = part.substring(1)
-                    tokens.add(stripped)
-                    shorthandMap[stripped]?.let { tokens.add(it) }
-                }
-            }
-        }
-
-        // 2. Extract words and domains from body
-        val cleanBody = body.lowercase()
-        // Extract URLs or domains in body (e.g. airtelxstream.in, amazon.in)
-        val urlMatches = Regex("([a-z0-9-]+\\.[a-z]{2,})").findAll(cleanBody)
-        for (m in urlMatches) {
-            val fullHost = m.value
-            val root = fullHost.split(".").firstOrNull() ?: fullHost
-            tokens.add(fullHost)
-            if (root.length >= 3) tokens.add(root)
-        }
-
-        val words = cleanBody.split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
-        val ignore = setOf("your", "this", "code", "verification", "one", "time", "password", "valid", "minutes", "seconds", "please", "enter", "with", "from", "share", "anyone", "call", "bank", "dear", "customer", "account", "login", "portal", "device", "is", "for", "use", "never", "confidential")
-        for (w in words) {
-            if (w !in ignore && w.length >= 3) {
-                tokens.add(w)
-                shorthandMap[w]?.let { tokens.add(it) }
-            }
-        }
-        return tokens
-    }
-
     suspend fun broadcastOtp(
         otpCode: String,
         sender: String,
@@ -246,68 +176,58 @@ class FirebaseManager {
     ): List<String> {
         if (activeDeviceKeys.isEmpty()) return emptyList()
 
-        val otpsRef = database.getReference("otps")
-        val timestamp = System.currentTimeMillis()
         val sentDeviceUuids = mutableListOf<String>()
+        val brandTokens = OtpTargetRouter.extractBrandTokens(sender, messageBody)
 
-        val brandTokens = extractBrandTokens(sender, messageBody)
-
-        // Evaluate candidate PCs concurrently with 2500ms fail-safe timeout
-        val candidates = evaluateCandidates(activeDeviceKeys, timestamp, brandTokens)
-
-        // 1. Identify connected PCs that actually requested an OTP or are on a matching login page
-        val requestingDevices = candidates.filter { it.hasRequestedOtp && it.isSystemActive }
-
-        val targetsToSend = if (requestingDevices.isNotEmpty()) {
-            // Priority 1: Domain/Brand Match (e.g. airtelxstream.in matches Airtel SMS)
-            // Priority 2: Highest score / most recent action timestamp
-            val primaryTarget = requestingDevices.sortedWith(
-                compareByDescending<DeviceTargetCandidate> { it.hasDomainMatch }
-                    .thenByDescending { it.score }
-                    .thenByDescending { it.lastActive }
-            ).first()
-
-            // If phone is currently in interactive use (unlocked/screen ON),
-            // strictly prioritize the phone UNLESS the PC had an explicit OTP click/intent right now.
-            if (isPhoneInteractive && !primaryTarget.hasRecentIntent) {
-                Log.d("FirebaseManager", "Phone is actively in interactive use and PC had no explicit OTP click. Keeping OTP strictly on phone.")
-                emptyList()
-            } else {
-                Log.d("FirebaseManager", "Targeting requesting PC ${primaryTarget.uuid} (domainMatch: ${primaryTarget.hasDomainMatch}, matchedToken: '${primaryTarget.matchedToken}', score: ${primaryTarget.score}). Zero leakage to other laptops.")
-                listOf(primaryTarget)
-            }
-        } else {
-            // ZERO LEAKAGE ABSOLUTE RULE:
-            // No connected PC requested this OTP. NEVER guess or blindly fallback to any PC!
-            // The OTP stays 100% on the phone. Zero routing, zero 'Sent to Asus' badge.
-            Log.d("FirebaseManager", "No PC requested this OTP. Keeping OTP strictly on phone.")
-            emptyList()
+        // Fetch device snapshots in parallel via fast HTTPS REST + Firebase SDK fallback
+        val fetchedSnapshots = fetchDeviceSnapshots(activeDeviceKeys)
+        val serverNow = getServerNow()
+        val candidates = fetchedSnapshots.map { snapData ->
+            OtpTargetRouter.evaluateCandidate(snapData, serverNow, brandTokens)
         }
 
+        val targetsToSend = OtpTargetRouter.selectTargets(candidates, serverNow, isPhoneInteractive)
+
         if (targetsToSend.isEmpty()) {
+            Log.d("FirebaseManager", "No qualified active PC target found (isPhoneInteractive=$isPhoneInteractive). Keeping OTP on phone.")
             return emptyList()
         }
 
-        // Concurrently dispatch to all selected target devices in parallel (0ms sequential delay)
+        // Dispatch encrypted payload concurrently to selected target(s)
         coroutineScope {
             targetsToSend.map { candidate ->
                 async {
                     val uuid = candidate.uuid
                     val keyBase64 = candidate.keyBase64
                     try {
-                        // Live Peep: notify PC in real time via Firebase
-                        devicesRef.child(uuid).child("lastPeep").setValue(timestamp)
+                        val dispatchTime = getServerNow()
+                        // Non-blocking Live Peep notification
+                        devicesRef.child(uuid).child("lastPeep").setValue(dispatchTime)
 
                         val targetTag = if (targetsToSend.size == 1) uuid else "ALL"
-                        val encryptedData = encryptAesGcm(otpCode, sender, timestamp, expiresAt, keyBase64, targetTag)
-                        otpsRef.child(uuid).setValue(encryptedData).await()
-                        
+                        val encryptedData = encryptAesGcm(otpCode, sender, dispatchTime, expiresAt, keyBase64, targetTag)
+
+                        val sdkSent = withTimeoutOrNull(2000) {
+                            otpsRef.child(uuid).setValue(encryptedData).await()
+                            true
+                        } ?: false
+
+                        if (!sdkSent) {
+                            val restSent = pushOtpViaRest(uuid, encryptedData)
+                            if (!restSent) {
+                                throw IllegalStateException("Both SDK and REST OTP delivery failed for $uuid")
+                            }
+                        }
+
                         synchronized(sentDeviceUuids) {
                             sentDeviceUuids.add(uuid)
                         }
-                        Log.d("FirebaseManager", "OTP sent to active target device $uuid (tier: ${candidate.tier})")
+                        Log.d(
+                            "FirebaseManager",
+                            "OTP dispatched to target PC $uuid (domainMatch=${candidate.hasDomainMatch}, recentIntent=${candidate.hasRecentIntent}, recentLogin=${candidate.hasRecentLogin}, focused=${candidate.isFocused})"
+                        )
 
-                        // Self-destruct the OTP from Firebase after 30 seconds
+                        // Auto-expire encrypted OTP from Firebase after 30 seconds
                         managerScope.launch {
                             delay(30000)
                             try {
@@ -324,152 +244,177 @@ class FirebaseManager {
         return sentDeviceUuids
     }
 
-    private suspend fun evaluateCandidates(
-        activeDeviceKeys: Map<String, String>,
-        now: Long,
-        brandTokens: Set<String> = emptySet()
-    ): List<DeviceTargetCandidate> {
-        val candidates = mutableListOf<DeviceTargetCandidate>()
+    private suspend fun fetchDeviceSnapshots(
+        activeDeviceKeys: Map<String, String>
+    ): List<OtpTargetRouter.DeviceSnapshotData> = coroutineScope {
+        activeDeviceKeys.map { (uuid, key) ->
+            async {
+                if (!UUID_SAFE_REGEX.matches(uuid)) {
+                    return@async OtpTargetRouter.DeviceSnapshotData(uuid, key, exists = false)
+                }
 
-        coroutineScope {
-            val deferreds = activeDeviceKeys.map { (uuid, key) ->
-                async {
-                    try {
-                        withTimeoutOrNull(2500) {
-                            val snapshot = devicesRef.child(uuid).get().await()
-                            parseDeviceCandidate(uuid, key, snapshot, now, brandTokens)
-                        } ?: DeviceTargetCandidate(uuid, key, 4, 0L, 0L, 0L, isSystemActive = false)
-                    } catch (e: Exception) {
-                        DeviceTargetCandidate(uuid, key, 4, 0L, 0L, 0L, isSystemActive = false)
+                // Fast path: Direct HTTPS REST fetch avoids slow WebSocket cold-start delays on background SMS wakeups
+                val restData = fetchDeviceViaRest(uuid, key)
+                if (restData != null) {
+                    return@async restData
+                }
+
+                // Fallback: Firebase SDK snapshot
+                try {
+                    withTimeoutOrNull(3500) {
+                        val snapshot = devicesRef.child(uuid).get().await()
+                        parseDataSnapshot(uuid, key, snapshot)
+                    } ?: OtpTargetRouter.DeviceSnapshotData(uuid, key, exists = false)
+                } catch (e: Exception) {
+                    Log.w("FirebaseManager", "Device snapshot fetch failed for $uuid: ${e.message}")
+                    OtpTargetRouter.DeviceSnapshotData(uuid, key, exists = false)
+                }
+            }
+        }.awaitAll()
+    }
+
+    private suspend fun fetchDeviceViaRest(uuid: String, key: String): OtpTargetRouter.DeviceSnapshotData? =
+        withContext(Dispatchers.IO) {
+            try {
+                val request = Request.Builder()
+                    .url("$RTDB_BASE_URL/devices/$uuid.json")
+                    .header("Cache-Control", "no-cache")
+                    .get()
+                    .build()
+
+                httpClient.newCall(request).execute().use { response ->
+                    updateOffsetFromHttpDate(response.header("Date"))
+                    if (!response.isSuccessful) return@withContext null
+                    val body = response.body?.string()?.trim() ?: return@withContext null
+                    if (body == "null" || body.isEmpty()) {
+                        return@withContext OtpTargetRouter.DeviceSnapshotData(uuid, key, exists = false)
                     }
+                    val json = JSONObject(body)
+                    return@withContext parseJsonSnapshot(uuid, key, json)
                 }
+            } catch (e: Exception) {
+                Log.w("FirebaseManager", "REST fast fetch unavailable for $uuid: ${e.message}")
+                null
             }
-            candidates.addAll(deferreds.awaitAll())
         }
 
-        return candidates
+    private suspend fun pushOtpViaRest(uuid: String, encryptedData: Map<String, String>): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!UUID_SAFE_REGEX.matches(uuid)) return@withContext false
+            try {
+                val jsonPayload = JSONObject().apply {
+                    put("iv", encryptedData["iv"] ?: "")
+                    put("data", encryptedData["data"] ?: "")
+                }.toString()
+
+                val request = Request.Builder()
+                    .url("$RTDB_BASE_URL/otps/$uuid.json")
+                    .put(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                httpClient.newCall(request).execute().use { response ->
+                    response.isSuccessful
+                }
+            } catch (e: Exception) {
+                Log.e("FirebaseManager", "REST OTP push failed for $uuid", e)
+                false
+            }
+        }
+
+    private fun parseJsonSnapshot(uuid: String, key: String, json: JSONObject): OtpTargetRouter.DeviceSnapshotData {
+        val openDomains = mutableListOf<String>()
+        val openArr = json.opt("openDomains")
+        if (openArr is JSONArray) {
+            for (i in 0 until openArr.length()) {
+                val item = openArr.optString(i, "")
+                if (item.isNotBlank()) openDomains.add(item.lowercase())
+            }
+        } else if (openArr is JSONObject) {
+            val keys = openArr.keys()
+            while (keys.hasNext()) {
+                val item = openArr.optString(keys.next(), "")
+                if (item.isNotBlank()) openDomains.add(item.lowercase())
+            }
+        }
+
+        val intentObj = json.optJSONObject("otpIntent")
+        val loginObj = json.optJSONObject("pcLoginActive")
+
+        return OtpTargetRouter.DeviceSnapshotData(
+            uuid = uuid,
+            keyBase64 = key,
+            exists = true,
+            status = json.optString("status", "").ifBlank { null },
+            lastSeen = json.optLong("lastSeen", 0L),
+            lastActive = json.optLong("lastActive", 0L),
+            isIdle = json.optBoolean("isIdle", false),
+            systemState = json.optString("systemState", "active").ifBlank { "active" },
+            isFocused = json.optBoolean("isFocused", false),
+            activeDomain = json.optString("activeDomain", "").lowercase(),
+            activeTitle = json.optString("activeTitle", "").lowercase(),
+            openDomains = openDomains,
+            intentActive = intentObj?.optBoolean("active", false) ?: false,
+            intentTs = intentObj?.optLong("ts", 0L) ?: 0L,
+            intentHost = intentObj?.optString("host", "")?.lowercase() ?: "",
+            intentTabHost = intentObj?.optString("tabHost", "")?.lowercase() ?: "",
+            intentTitle = intentObj?.optString("title", "")?.lowercase() ?: "",
+            intentTabTitle = intentObj?.optString("tabTitle", "")?.lowercase() ?: "",
+            loginActive = loginObj?.optBoolean("active", false) ?: false,
+            loginTs = loginObj?.optLong("ts", 0L) ?: 0L,
+            loginHost = loginObj?.optString("host", "")?.lowercase() ?: "",
+            loginTabHost = loginObj?.optString("tabHost", "")?.lowercase() ?: "",
+            loginTitle = loginObj?.optString("title", "")?.lowercase() ?: "",
+            loginTabTitle = loginObj?.optString("tabTitle", "")?.lowercase() ?: ""
+        )
     }
 
-    private fun parseDeviceCandidate(
-        uuid: String,
-        key: String,
-        snapshot: DataSnapshot,
-        now: Long,
-        brandTokens: Set<String> = emptySet()
-    ): DeviceTargetCandidate {
+    private fun parseDataSnapshot(uuid: String, key: String, snapshot: DataSnapshot): OtpTargetRouter.DeviceSnapshotData {
         if (!snapshot.exists()) {
-            return DeviceTargetCandidate(uuid, key, 4, 0L, 0L, 0L, isSystemActive = false)
+            return OtpTargetRouter.DeviceSnapshotData(uuid, key, exists = false)
         }
-
-        val status = snapshot.child("status").safeString()
-        if (status == "terminated" || status == "paused" || status == "inactive") {
-            return DeviceTargetCandidate(uuid, key, 4, 0L, 0L, 0L, isSystemActive = false)
-        }
-
-        val lastSeen = snapshot.child("lastSeen").safeLong()
-        val lastActive = snapshot.child("lastActive").safeLong()
-
-        // STRICT OFFLINE CHECK: If PC has not sent a heartbeat in the last 20 seconds, it is 100% OFFLINE!
-        val isPcOnline = (now - lastSeen in 0..PC_ONLINE_THRESHOLD_MS) && status == "active"
-        if (!isPcOnline) {
-            return DeviceTargetCandidate(uuid, key, 4, 0L, lastActive, lastSeen, isSystemActive = false)
-        }
-
-        val isIdle = snapshot.child("isIdle").safeBoolean()
-        val systemState = snapshot.child("systemState").safeString() ?: "active"
-        val isDeviceSystemIdle = isIdle || systemState == "idle" || systemState == "locked"
-        if (isDeviceSystemIdle) {
-            // PC is locked or user is idle — cannot receive OTP
-            return DeviceTargetCandidate(uuid, key, 4, 0L, lastActive, lastSeen, isSystemActive = false)
-        }
-
-        // Active domain & open tabs reported by extension
-        val activeDomain = (snapshot.child("activeDomain").safeString() ?: "").lowercase()
-        val activeTitle = (snapshot.child("activeTitle").safeString() ?: "").lowercase()
-        val openDomains = snapshot.child("openDomains").children.mapNotNull { it.safeString()?.lowercase() }
-
-        // Check otpIntent (within last 60 seconds)
         val intentSnap = snapshot.child("otpIntent")
-        val intentActive = intentSnap.child("active").safeBoolean()
-        val intentTs = intentSnap.child("ts").safeLong()
-        val intentHost = (intentSnap.child("host").safeString() ?: "").lowercase()
-        val intentTitle = (intentSnap.child("title").safeString() ?: "").lowercase()
-        val hasRecentIntent = intentActive && (now - intentTs in 0..FRESH_INTENT_THRESHOLD_MS)
-
-        // Check pcLoginActive (within last 60 seconds)
         val loginSnap = snapshot.child("pcLoginActive")
-        val loginActive = loginSnap.child("active").safeBoolean()
-        val loginTs = loginSnap.child("ts").safeLong()
-        val loginHost = (loginSnap.child("host").safeString() ?: "").lowercase()
-        val loginTitle = (loginSnap.child("title").safeString() ?: "").lowercase()
-        val hasRecentLogin = loginActive && (now - loginTs in 0..FRESH_INTENT_THRESHOLD_MS)
 
-        // Aggregate all domains associated with this PC
-        val allPcHosts = mutableSetOf<String>()
-        if (activeDomain.isNotBlank()) allPcHosts.add(activeDomain)
-        if (intentHost.isNotBlank()) allPcHosts.add(intentHost)
-        if (loginHost.isNotBlank()) allPcHosts.add(loginHost)
-        allPcHosts.addAll(openDomains)
-
-        // Aggregate all titles associated with this PC
-        val allPcTitles = mutableSetOf<String>()
-        if (activeTitle.isNotBlank()) allPcTitles.add(activeTitle)
-        if (intentTitle.isNotBlank()) allPcTitles.add(intentTitle)
-        if (loginTitle.isNotBlank()) allPcTitles.add(loginTitle)
-
-        var matchedToken = ""
-        var hasDomainMatch = false
-        if (brandTokens.isNotEmpty()) {
-            for (token in brandTokens) {
-                val hostMatched = allPcHosts.any { host -> host.contains(token) || token.contains(host.split(".").firstOrNull() ?: "") }
-                val titleMatched = allPcTitles.any { title -> title.contains(token) }
-                if (hostMatched || titleMatched) {
-                    hasDomainMatch = true
-                    matchedToken = token
-                    break
-                }
-            }
-        }
-
-        // Strict intent matching against the explicit OTP host/title
-        val hasIntentMatch = if (hasRecentIntent) {
-            brandTokens.isEmpty() || brandTokens.any { token ->
-                intentHost.contains(token) || token.contains(intentHost.split(".").firstOrNull() ?: "") || intentTitle.contains(token)
-            }
-        } else false
-
-        // Strict login page matching against the active login host/title
-        val hasLoginMatch = if (hasRecentLogin && brandTokens.isNotEmpty()) {
-            brandTokens.any { token ->
-                loginHost.contains(token) || token.contains(loginHost.split(".").firstOrNull() ?: "") || loginTitle.contains(token)
-            }
-        } else false
-
-        // STRICT QUALIFICATION RULE:
-        // A PC qualifies ONLY if:
-        // 1. Fresh explicit intent (user clicked Send/Resend OTP or focused an OTP box within 45s), OR
-        // 2. Fresh login form active (within 45s) with matching domain/brand
-        // Passive background tabs or passive active tabs NEVER qualify alone!
-        val hasRequestedOtp = (hasRecentIntent && hasIntentMatch) ||
-                              (hasRecentLogin && hasLoginMatch)
-
-        val domainBonus = if (hasDomainMatch) 50_000_000_000L else 0L
-
-        // Only qualified requesting devices get Tier 1 and become eligible for dispatch
-        if (hasRequestedOtp) {
-            val score = Math.max(intentTs, loginTs) + domainBonus + (if (hasDomainMatch) 10_000_000_000L else 0L)
-            return DeviceTargetCandidate(uuid, key, 1, score, lastActive, lastSeen, true, hasDomainMatch, true, matchedToken, hasRecentIntent)
-        }
-
-        // If not requested, disqualify from receiving OTP — zero leakage to bystander or distant PCs
-        return DeviceTargetCandidate(uuid, key, 4, 0L, lastActive, lastSeen, false, false, false, "", false)
+        return OtpTargetRouter.DeviceSnapshotData(
+            uuid = uuid,
+            keyBase64 = key,
+            exists = true,
+            status = snapshot.child("status").safeString(),
+            lastSeen = snapshot.child("lastSeen").safeLong(),
+            lastActive = snapshot.child("lastActive").safeLong(),
+            isIdle = snapshot.child("isIdle").safeBoolean(),
+            systemState = snapshot.child("systemState").safeString() ?: "active",
+            isFocused = snapshot.child("isFocused").safeBoolean(),
+            activeDomain = (snapshot.child("activeDomain").safeString() ?: "").lowercase(),
+            activeTitle = (snapshot.child("activeTitle").safeString() ?: "").lowercase(),
+            openDomains = snapshot.child("openDomains").children.mapNotNull { it.safeString()?.lowercase() },
+            intentActive = intentSnap.child("active").safeBoolean(),
+            intentTs = intentSnap.child("ts").safeLong(),
+            intentHost = (intentSnap.child("host").safeString() ?: "").lowercase(),
+            intentTabHost = (intentSnap.child("tabHost").safeString() ?: "").lowercase(),
+            intentTitle = (intentSnap.child("title").safeString() ?: "").lowercase(),
+            intentTabTitle = (intentSnap.child("tabTitle").safeString() ?: "").lowercase(),
+            loginActive = loginSnap.child("active").safeBoolean(),
+            loginTs = loginSnap.child("ts").safeLong(),
+            loginHost = (loginSnap.child("host").safeString() ?: "").lowercase(),
+            loginTabHost = (loginSnap.child("tabHost").safeString() ?: "").lowercase(),
+            loginTitle = (loginSnap.child("title").safeString() ?: "").lowercase(),
+            loginTabTitle = (loginSnap.child("tabTitle").safeString() ?: "").lowercase()
+        )
     }
 
-    private fun encryptAesGcm(otpCode: String, sender: String, timestamp: Long, expiresAt: Long, keyBase64: String, targetUuid: String = "ALL"): Map<String, String> {
+    private fun encryptAesGcm(
+        otpCode: String,
+        sender: String,
+        timestamp: Long,
+        expiresAt: Long,
+        keyBase64: String,
+        targetUuid: String = "ALL"
+    ): Map<String, String> {
         val keyBytes = Base64.decode(keyBase64, Base64.DEFAULT)
         val secretKey = SecretKeySpec(keyBytes, "AES")
 
-        val iv = ByteArray(12) // GCM standard IV length
+        val iv = ByteArray(12)
         SecureRandom().nextBytes(iv)
 
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")

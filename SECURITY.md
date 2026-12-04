@@ -67,6 +67,12 @@
 - **Fixed On**: 2026-11-30
 - **Action**: Created `FirebaseSafeExtensions.kt` providing `safeString()`, `safeBoolean()`, and `safeLong()` which safely handle arbitrary HashMaps, objects, strings, numbers, and nulls without throwing `DatabaseException`. Wrapped all `onDataChange` callbacks in resilient `try-catch` blocks.
 
+### 7. [HIGH] Cleartext OTP / SMS / Phone Number Logging in FileLogger & Extractor
+- **Locations**: `OtpExtractor.kt`, `SmsReceiver.kt`, `OtpNotificationListenerService.kt`, `DiagnosticsScreen.kt`, `FileLogger.kt`
+- **Vulnerability**: `OtpExtractor.kt` logged `Normalized Text`, extracted OTP candidates, and final OTP codes to `FileLogger` (`otp_debug.log` & Logcat); `SmsReceiver.kt` and `OtpNotificationListenerService.kt` logged raw sender phone numbers and message snippets.
+- **Fixed On**: 2026-12-04
+- **Action**: Replaced cleartext OTP codes and raw message bodies with character lengths only; added `FileLogger.maskSender()` to redact phone numbers containing 6+ digits (`***XXX`); validated device UUIDs via strict regex (`^[a-zA-Z0-9_-]{10,64}$`) before constructing HTTPS REST URLs in `FirebaseManager.kt`. Chrome `webRequest` OTP trigger detection inspects non-blocking URL path/query tokens only and never reads form values, headers, cookies, or request bodies.
+
 ---
 
 ## Open Items / Needs User Decision
@@ -78,3 +84,4 @@
 - **Never enable R8 minification (`isMinifyEnabled = true`) on this codebase**: R8 strips critical Kotlin reflection and Compose/Room metadata, causing immediate crash-on-launch loops. Keep `isMinifyEnabled = false`.
 - **Never reinvent or replace the existing crash reporter**: The app already has a dedicated "Report to Developer" crash dialog in `MainActivity.kt`. Never create redundant crash activities or application wrappers.
 - **Never call raw `DataSnapshot.getValue(Class)` without safe fallbacks**: Remote Firebase RTDB fields may occasionally receive HashMaps or unexpected types from extensions or APIs. Always use `safeString()`, `safeBoolean()`, and `safeLong()`, and protect all `ValueEventListener.onDataChange` listeners with `try-catch`.
+- **Never subtract unsynchronized PC vs Phone client clocks with `in 0..THRESHOLD`**: Even 1ms of clock skew causes `-delta` to fail `in 0..THRESHOLD` and breaks all OTP delivery. Always write Firebase server timestamps (`{".sv": "timestamp"}`), sync `serverTimeOffsetMs`, and allow skew tolerance.

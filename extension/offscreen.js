@@ -2,31 +2,32 @@ let otpSse = null;
 let deviceSse = null;
 let currentUuid = null;
 let heartbeatInterval = null;
+let suppressUnloadInactive = false;
 
 function startHeartbeatLoop(uuid) {
     if (!uuid) return;
     currentUuid = uuid;
+    suppressUnloadInactive = false;
     if (heartbeatInterval) clearInterval(heartbeatInterval);
 
     const pulse = () => {
-        const now = Date.now();
         fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                lastSeen: now,
+                lastSeen: { ".sv": "timestamp" },
                 status: "active"
             })
         }).catch(() => {});
     };
 
     pulse(); // Immediate first pulse
-    heartbeatInterval = setInterval(pulse, 8000); // Ultra-fast 8s heartbeat pulse
+    heartbeatInterval = setInterval(pulse, 8000); // Ultra-fast 8s server-timestamped heartbeat pulse
 }
 
-// Immediately notify Firebase when offscreen / Chrome closes
+// Immediately notify Firebase when offscreen / Chrome genuinely closes (not on internal restarts)
 window.addEventListener('beforeunload', () => {
-    if (currentUuid) {
+    if (currentUuid && !suppressUnloadInactive) {
         try {
             navigator.sendBeacon(
                 `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${currentUuid}/status.json`,
@@ -37,7 +38,7 @@ window.addEventListener('beforeunload', () => {
 });
 
 window.addEventListener('pagehide', () => {
-    if (currentUuid) {
+    if (currentUuid && !suppressUnloadInactive) {
         try {
             navigator.sendBeacon(
                 `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${currentUuid}/status.json`,
@@ -50,6 +51,12 @@ window.addEventListener('pagehide', () => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.target !== 'offscreen') {
         return false;
+    }
+
+    if (message.type === 'suppress-unload-inactive') {
+        suppressUnloadInactive = true;
+        sendResponse({ ok: true });
+        return true;
     }
 
     if (message.type === 'ping-sse') {
@@ -112,38 +119,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             }
             deviceSse = new EventSource(deviceUrl);
             let deviceSseReady = false;
+            const handleDeviceSseEvent = (rawData) => {
+                if (!rawData) return;
+                try {
+                    const parsed = JSON.parse(rawData);
+                    if (parsed && (parsed.livePeep || (parsed.data && parsed.data.livePeep))) {
+                        fetch(deviceUrl, {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                livePong: { ".sv": "timestamp" },
+                                lastSeen: { ".sv": "timestamp" },
+                                status: "active"
+                            })
+                        }).catch(() => {});
+                    }
+                } catch (_) {}
+                notifyBg('sse_device');
+            };
+
             deviceSse.addEventListener('put', (e) => {
                 if (!deviceSseReady) { deviceSseReady = true; return; }
-                if (e.data) {
-                    try {
-                        const parsed = JSON.parse(e.data);
-                        if (parsed && (parsed.livePeep || (parsed.data && parsed.data.livePeep))) {
-                            const now = Date.now();
-                            fetch(deviceUrl, {
-                                method: 'PATCH',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ livePong: now, lastSeen: now, status: "active" })
-                            }).catch(() => {});
-                        }
-                    } catch (_) {}
-                    notifyBg('sse_device');
-                }
+                handleDeviceSseEvent(e.data);
             });
             deviceSse.addEventListener('patch', (e) => {
-                if (e.data) {
-                    try {
-                        const parsed = JSON.parse(e.data);
-                        if (parsed && (parsed.livePeep || (parsed.data && parsed.data.livePeep))) {
-                            const now = Date.now();
-                            fetch(deviceUrl, {
-                                method: 'PATCH',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ livePong: now, lastSeen: now, status: "active" })
-                            }).catch(() => {});
-                        }
-                    } catch (_) {}
-                    notifyBg('sse_device');
-                }
+                handleDeviceSseEvent(e.data);
             });
             deviceSse.onerror = () => {
                 if (deviceSse && deviceSse.readyState === EventSource.CLOSED) {

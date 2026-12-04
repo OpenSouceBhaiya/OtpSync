@@ -670,8 +670,7 @@ object OtpExtractor {
     private fun extractFromText(context: Context?, text: String, receivedTimeMs: Long): ExtractionResult? {
         val normalized = normalizeText(text)
         
-        com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] --- EVALUATING TEXT ---")
-        com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] Normalized Text: $normalized")
+        com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] --- EVALUATING TEXT (length=${normalized.length}) ---")
 
         if (isPostTransactionReceipt(normalized)) {
             safeLog("OtpExtractor", "Message is a completed post-transaction alert/receipt without pending OTP.")
@@ -688,11 +687,11 @@ object OtpExtractor {
                 val startPos = match.groups[1]?.range?.first ?: match.range.first
                 val rejectionReason = getCandidateRejectionReason(candidate, normalized, startPos)
                 if (rejectionReason == null) {
-                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] Phase 1 Anchor Matched: $candidate")
-                    safeLog("OtpExtractor", "Phase 1 Anchor Matched: $candidate")
+                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] Phase 1 Anchor Matched (length=${candidate.length})")
+                    safeLog("OtpExtractor", "Phase 1 Anchor Matched (length=${candidate.length})")
                     return ExtractionResult(candidate, extractExpiry(normalized, receivedTimeMs))
                 } else {
-                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] Phase 1 candidate '$candidate' rejected: $rejectionReason")
+                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] Phase 1 candidate (length=${candidate.length}) rejected: $rejectionReason")
                 }
             }
         }
@@ -750,7 +749,7 @@ object OtpExtractor {
 
             val rejectionReason = getCandidateRejectionReason(candidate, normalized, startPos)
             if (rejectionReason != null) {
-                com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] Candidate '$candidate' at pos $startPos rejected: $rejectionReason")
+                com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] Candidate (length=${candidate.length}) at pos $startPos rejected: $rejectionReason")
                 continue
             }
 
@@ -823,7 +822,7 @@ object OtpExtractor {
                 score -= 300
             }
 
-            com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] Candidate $candidate pos $startPos => Total Score: $score")
+            com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] Candidate (length=${candidate.length}) pos $startPos => Total Score: $score")
 
             if (score > highestScore) {
                 highestScore = score
@@ -835,8 +834,8 @@ object OtpExtractor {
         val bestCandidateDigitCount = bestMatch?.count { it.isDigit() } ?: 0
         val minRequiredScore = if (normalized.length <= 300 && bestCandidateDigitCount > 0) 30 else 100
         if (bestMatch != null && highestScore >= minRequiredScore) {
-            safeLog("OtpExtractor", "Scored Engine Selected: $bestMatch with score $highestScore (threshold $minRequiredScore)")
-            com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] Final Decision: Extracted $bestMatch with score $highestScore")
+            safeLog("OtpExtractor", "Scored Engine Selected (length=${bestMatch.length}) with score $highestScore (threshold $minRequiredScore)")
+            com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] Final Decision: Extracted code (length=${bestMatch.length}) with score $highestScore")
             return ExtractionResult(bestMatch, extractExpiry(normalized, receivedTimeMs))
         }
 

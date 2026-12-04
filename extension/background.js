@@ -24,82 +24,104 @@ try {
 } catch (_) {}
 
 // ─── Real-time Device Heartbeat & Status Sync ────────────────────────────────
-function sendDeviceHeartbeat(uuid, isUserActive = false) {
+const SERVER_TS = { ".sv": "timestamp" };
+let lastHeartbeatPushMs = 0;
+
+function extractHostSafe(urlStr) {
+    if (!urlStr) return '';
+    try {
+        return new URL(urlStr).hostname.toLowerCase();
+    } catch (_) {
+        return '';
+    }
+}
+
+function sendDeviceHeartbeat(uuid, isUserActive = false, forceImmediate = false) {
     if (!uuid) return;
     const now = Date.now();
+    if (!forceImmediate && !isUserActive && now - lastHeartbeatPushMs < 2000) return;
+    if (!forceImmediate && isUserActive && now - lastHeartbeatPushMs < 1500) return;
+    lastHeartbeatPushMs = now;
 
-    chrome.tabs.query({}, (tabs) => {
-        const openDomains = [];
+    chrome.windows.getLastFocused({ populate: true }, (focusedWindow) => {
+        const isChromeFocused = Boolean(focusedWindow && focusedWindow.focused && focusedWindow.state !== 'minimized');
         let activeDomain = '';
         let activeTitle = '';
 
-        if (tabs && tabs.length > 0) {
-            for (const t of tabs) {
-                if (!t.url || t.url.startsWith('chrome://') || t.url.startsWith('about:') || t.url.startsWith('edge://')) continue;
-                try {
-                    const u = new URL(t.url);
-                    const host = u.hostname.toLowerCase();
-                    if (host && !openDomains.includes(host)) openDomains.push(host);
-                    if (t.active && (!activeDomain || t.highlighted)) {
-                        activeDomain = host;
-                        activeTitle = (t.title || '').substring(0, 100);
-                    }
-                } catch (_) {}
+        if (focusedWindow && focusedWindow.tabs) {
+            const activeTab = focusedWindow.tabs.find(t => t.active);
+            if (activeTab && activeTab.url && !isRestrictedUrl(activeTab.url)) {
+                activeDomain = extractHostSafe(activeTab.url);
+                activeTitle = (activeTab.title || '').substring(0, 100);
             }
         }
 
-        const payload = {
-            lastSeen: now,
-            status: "active"
-        };
-        if (openDomains.length > 0) payload.openDomains = openDomains.slice(0, 10);
-        if (activeDomain) payload.activeDomain = activeDomain;
-        if (activeTitle) payload.activeTitle = activeTitle;
-
-        try {
-            if (chrome.idle && typeof chrome.idle.queryState === 'function') {
-                chrome.idle.queryState(15, (state) => {
-                    const isSystemActive = (state === 'active');
-                    payload.systemState = state;
-                    payload.isIdle = !isSystemActive;
-                    if (isUserActive && isSystemActive) {
-                        payload.lastActive = now;
+        chrome.tabs.query({}, (tabs) => {
+            const openDomains = [];
+            if (tabs && tabs.length > 0) {
+                for (const t of tabs) {
+                    if (!t.url || isRestrictedUrl(t.url)) continue;
+                    const host = extractHostSafe(t.url);
+                    if (host && !openDomains.includes(host)) openDomains.push(host);
+                    if (!activeDomain && t.active) {
+                        activeDomain = host;
+                        activeTitle = (t.title || '').substring(0, 100);
                     }
-                    fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload)
-                    }).catch(() => {});
-                });
-                return;
+                }
             }
-        } catch (_) {}
 
-        if (isUserActive) payload.lastActive = now;
-        fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        }).catch(() => {});
+            const payload = {
+                lastSeen: SERVER_TS,
+                status: "active",
+                isFocused: isChromeFocused
+            };
+            if (openDomains.length > 0) payload.openDomains = openDomains.slice(0, 15);
+            if (activeDomain) payload.activeDomain = activeDomain;
+            if (activeTitle) payload.activeTitle = activeTitle;
+
+            const pushToFirebase = (isSystemActive, stateName) => {
+                payload.systemState = stateName;
+                payload.isIdle = !isSystemActive;
+                if (isUserActive && stateName !== 'locked') {
+                    payload.lastActive = SERVER_TS;
+                }
+                fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                }).catch(() => {});
+            };
+
+            try {
+                if (chrome.idle && typeof chrome.idle.queryState === 'function') {
+                    // 120s idle window: sitting calmly waiting for SMS does NOT mark PC idle, while OS lock is instant!
+                    chrome.idle.queryState(120, (state) => {
+                        pushToFirebase(state === 'active', state);
+                    });
+                    return;
+                }
+            } catch (_) {}
+
+            pushToFirebase(true, 'active');
+        });
     });
 }
 
 // ─── System Idle & Active Interaction Tracking ───────────────────────────────
 try {
     if (chrome.idle && typeof chrome.idle.setDetectionInterval === 'function') {
-        chrome.idle.setDetectionInterval(15);
+        chrome.idle.setDetectionInterval(120);
         chrome.idle.onStateChanged.addListener((newState) => {
             chrome.storage.local.get(['uuid'], (data) => {
                 if (!data.uuid) return;
                 const isUserActive = (newState === 'active');
-                const now = Date.now();
                 const payload = {
                     systemState: newState,
                     isIdle: !isUserActive,
-                    lastSeen: now
+                    lastSeen: SERVER_TS
                 };
                 if (isUserActive) {
-                    payload.lastActive = now;
+                    payload.lastActive = SERVER_TS;
                 }
                 fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
                     method: 'PATCH',
@@ -156,8 +178,8 @@ async function injectIntoAllTabs() {
         for (const tab of tabs) {
             if (!tab || !tab.id) continue;
             try {
-                await chrome.scripting.insertCSS({ target: { tabId: tab.id }, files: ["content.css"] });
-                await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
+                await chrome.scripting.insertCSS({ target: { tabId: tab.id, allFrames: true }, files: ["content.css"] });
+                await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["content.js"] });
             } catch (_) {}
         }
     } catch (_) {}
@@ -186,7 +208,7 @@ chrome.storage.local.get(['linked', 'uuid', 'aesKey'], async (data) => {
         sendDeviceHeartbeat(data.uuid, true);
         fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/extVersion.json`, {
             method: 'PUT',
-            body: '2'
+            body: '3'
         }).catch(() => {});
 
         const hasDoc = await chrome.offscreen.hasDocument().catch(() => false);
@@ -220,22 +242,37 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         isListening = false;
         setToolbarIcon('none');
         if (iconAnimInterval) { clearInterval(iconAnimInterval); iconAnimInterval = null; }
-        // Close offscreen doc when explicitly stopped
-        chrome.offscreen.hasDocument().then(has => {
-            if (has) chrome.offscreen.closeDocument().catch(() => {});
+        // Close offscreen doc when explicitly stopped (preserve last status cleanly)
+        chrome.offscreen.hasDocument().then(async has => {
+            if (has) {
+                await chrome.runtime.sendMessage({ target: 'offscreen', type: 'suppress-unload-inactive' }).catch(() => {});
+                await chrome.offscreen.closeDocument().catch(() => {});
+            }
         }).catch(() => {});
     } else if (message.action === "copy_to_clipboard") {
         copyToClipboard(message.text);
     } else if (message.action === "pc_login_detected") {
-        if (sender && sender.tab && sender.tab.id) {
-            activeLoginTabs.add(sender.tab.id);
+        const senderTab = sender && sender.tab ? sender.tab : null;
+        if (senderTab && senderTab.id) {
+            activeLoginTabs.add(senderTab.id);
         }
+        const tabHost = senderTab ? extractHostSafe(senderTab.url) : '';
+        const tabTitle = senderTab ? (senderTab.title || '').substring(0, 100) : '';
+        const frameHost = (message.url || tabHost || '').toLowerCase();
+        const combinedTitle = (message.title || tabTitle || '').substring(0, 100);
         chrome.storage.local.get(['uuid'], (data) => {
             if (!data.uuid) return;
-            sendDeviceHeartbeat(data.uuid, true);
+            sendDeviceHeartbeat(data.uuid, true, true);
             fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/pcLoginActive.json`, {
                 method: 'PUT',
-                body: JSON.stringify({ active: true, host: message.url || '', title: message.title || '', ts: Date.now() })
+                body: JSON.stringify({
+                    active: true,
+                    host: frameHost,
+                    tabHost: tabHost,
+                    title: combinedTitle,
+                    tabTitle: tabTitle,
+                    ts: SERVER_TS
+                })
             }).catch(() => {});
         });
     } else if (message.action === "pc_login_cleared") {
@@ -251,18 +288,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             });
         }
     } else if (message.action === "otp_intent") {
+        const senderTab = sender && sender.tab ? sender.tab : null;
+        const tabHost = senderTab ? extractHostSafe(senderTab.url) : '';
+        const tabTitle = senderTab ? (senderTab.title || '').substring(0, 100) : '';
+        const frameHost = (message.host || tabHost || '').toLowerCase();
+        const combinedTitle = (message.title || tabTitle || '').substring(0, 100);
         chrome.storage.local.get(['uuid'], (data) => {
             if (!data.uuid) return;
-            sendDeviceHeartbeat(data.uuid, true);
+            sendDeviceHeartbeat(data.uuid, true, true);
             fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/otpIntent.json`, {
                 method: 'PUT',
-                body: JSON.stringify({ active: true, host: message.host || '', title: message.title || '', ts: Date.now() })
+                body: JSON.stringify({
+                    active: true,
+                    host: frameHost,
+                    tabHost: tabHost,
+                    title: combinedTitle,
+                    tabTitle: tabTitle,
+                    source: message.source || 'dom',
+                    ts: SERVER_TS
+                })
             }).catch(() => {});
         });
     } else if (message.action === "user_activity") {
         chrome.storage.local.get(['uuid'], (data) => {
             if (!data.uuid) return;
-            sendDeviceHeartbeat(data.uuid, true);
+            sendDeviceHeartbeat(data.uuid, true, false);
         });
     } else if (message.action === "sse_otp") {
         // SSE fired a real OTP event — fetch it immediately
@@ -306,7 +356,7 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
         } else {
             try {
                 if (chrome.idle && typeof chrome.idle.queryState === 'function') {
-                    chrome.idle.queryState(15, (state) => {
+                    chrome.idle.queryState(120, (state) => {
                         const isSystemActive = (state === 'active');
                         fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
                             method: 'PATCH',
@@ -314,22 +364,24 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
                             body: JSON.stringify({
                                 isFocused: true,
                                 isIdle: !isSystemActive,
-                                systemState: state
+                                systemState: state,
+                                lastSeen: SERVER_TS
                             })
                         }).catch(() => {});
-                        if (isSystemActive) {
-                            sendDeviceHeartbeat(data.uuid, true);
+                        if (state !== 'locked') {
+                            sendDeviceHeartbeat(data.uuid, true, true);
                         }
                     });
                     return;
                 }
             } catch (_) {}
 
-            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/isFocused.json`, {
-                method: 'PUT',
-                body: 'true'
+            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ isFocused: true, lastSeen: SERVER_TS })
             }).catch(() => {});
-            sendDeviceHeartbeat(data.uuid, true);
+            sendDeviceHeartbeat(data.uuid, true, true);
         }
     });
 });
@@ -481,6 +533,7 @@ async function startListening(uuid, aesKeyBase64, force = false) {
         const hasDoc = await chrome.offscreen.hasDocument();
         if (force || !hasDoc) {
             if (hasDoc) {
+                await chrome.runtime.sendMessage({ target: 'offscreen', type: 'suppress-unload-inactive' }).catch(() => {});
                 await chrome.offscreen.closeDocument().catch(() => {});
                 await new Promise(resolve => setTimeout(resolve, 250)); // allow time for actual teardown
             }
@@ -972,18 +1025,85 @@ chrome.tabs.onActivated.addListener(async (activeInfo) => {
     } catch (_) {}
 });
 
-// ─── Real-Time Web Navigation Tracking ────────────────────────────────────────
+// ─── Real-Time Web Navigation & SPA Tracking ─────────────────────────────────
+function onTabNavigated(details) {
+    if (details.frameId !== 0) return;
+    chrome.storage.local.get(['uuid'], (data) => {
+        if (data.uuid) {
+            sendDeviceHeartbeat(data.uuid, true, false);
+        }
+    });
+    if (details.tabId >= 0) {
+        chrome.tabs.sendMessage(details.tabId, { action: "rescan_auth_state" }).catch(() => {});
+    }
+}
+
 try {
-    if (chrome.webNavigation && chrome.webNavigation.onCommitted) {
-        chrome.webNavigation.onCommitted.addListener((details) => {
-            if (details.frameId === 0) {
-                chrome.storage.local.get(['uuid'], (data) => {
-                    if (data.uuid) {
-                        sendDeviceHeartbeat(data.uuid, true);
-                    }
-                });
-            }
-        });
+    if (chrome.webNavigation) {
+        if (chrome.webNavigation.onCommitted) {
+            chrome.webNavigation.onCommitted.addListener(onTabNavigated);
+        }
+        if (chrome.webNavigation.onHistoryStateUpdated) {
+            chrome.webNavigation.onHistoryStateUpdated.addListener(onTabNavigated);
+        }
+    }
+} catch (_) {}
+
+// ─── Chrome Network-Layer OTP Request Radar (webRequest) ──────────────────────
+// Non-blocking URL-path-only inspection catches OTP/2FA/3DS API calls even on
+// custom SPA buttons, icons, auto-triggered phone inputs, or nested gateways.
+const OTP_API_URL_REGEX = /(\/|_|-|\?|=)(send[-_.]?otp|request[-_.]?otp|gen(erate)?[-_.]?otp|resend[-_.]?otp|verify[-_.]?otp|sendverificationcode|sendphoneverification|startverification|send[-_.]?code|resend[-_.]?code|sms[-_.]?otp|email[-_.]?otp|one[-_.]?time[-_.]?(password|code)|mfa\/challenge|2fa\/(send|challenge)|auth\/challenge|pareq|creq|acs[./]|3ds[./])/i;
+let lastWebRequestSignalMs = 0;
+
+try {
+    if (chrome.webRequest && chrome.webRequest.onBeforeRequest) {
+        chrome.webRequest.onBeforeRequest.addListener(
+            (details) => {
+                try {
+                    if (!details || details.tabId < 0) return;
+                    const reqUrl = details.url || '';
+                    if (!reqUrl.startsWith('http')) return;
+                    if (reqUrl.includes('firebasedatabase.app') || reqUrl.includes('firebaseio.com')) return;
+                    if (/\.(png|jpg|jpeg|gif|svg|css|woff2?|ttf|ico)(\?|$)/i.test(reqUrl)) return;
+
+                    // Inspect path + query only (not domain name noise)
+                    const parsed = new URL(reqUrl);
+                    const pathAndQuery = (parsed.pathname || '') + (parsed.search || '');
+                    const isLikelyOtpCall = (details.method === 'POST' || details.method === 'PUT' || details.type === 'xmlhttprequest' || details.type === 'sub_frame' || details.type === 'main_frame')
+                        && OTP_API_URL_REGEX.test(pathAndQuery);
+
+                    if (!isLikelyOtpCall) return;
+
+                    const now = Date.now();
+                    if (now - lastWebRequestSignalMs < 3000) return;
+                    lastWebRequestSignalMs = now;
+
+                    chrome.tabs.get(details.tabId, (tab) => {
+                        if (chrome.runtime.lastError || !tab || isRestrictedUrl(tab.url)) return;
+                        chrome.storage.local.get(['uuid'], (data) => {
+                            if (!data.uuid) return;
+                            const apiHost = parsed.hostname.toLowerCase();
+                            const tabHost = extractHostSafe(tab.url);
+                            const tabTitle = (tab.title || '').substring(0, 100);
+                            sendDeviceHeartbeat(data.uuid, true, true);
+                            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/otpIntent.json`, {
+                                method: 'PUT',
+                                body: JSON.stringify({
+                                    active: true,
+                                    host: apiHost,
+                                    tabHost: tabHost,
+                                    title: tabTitle,
+                                    tabTitle: tabTitle,
+                                    source: 'webrequest_api',
+                                    ts: SERVER_TS
+                                })
+                            }).catch(() => {});
+                        });
+                    });
+                } catch (_) {}
+            },
+            { urls: ["<all_urls>"], types: ["xmlhttprequest", "sub_frame", "main_frame", "other"] }
+        );
     }
 } catch (_) {}
 

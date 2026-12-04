@@ -47,7 +47,8 @@ class SmsReceiver : BroadcastReceiver() {
 
         for ((sender, bodyBuilder) in senderToMessage) {
             val fullText = bodyBuilder.toString()
-            FileLogger.log(context, "[SMS_RECEIVED] Sender: $sender, Text: $fullText")
+            val safeSender = FileLogger.maskSender(sender)
+            FileLogger.log(context, "[SMS_RECEIVED] Sender: $safeSender, Length: ${fullText.length}")
 
             val extractedOtp = try {
                 OtpExtractor.extractOtp(
@@ -65,8 +66,9 @@ class SmsReceiver : BroadcastReceiver() {
 
             if (extractedOtp != null) {
                 val otpCode = extractedOtp.code
-                FileLogger.log(context, "[SMS_SUCCESS] Extracted OTP (Length: ${otpCode.length}) from $sender")
-                Log.d("SmsReceiver", "Found OTP of length ${otpCode.length} from $sender")
+                val safeSender = FileLogger.maskSender(sender)
+                FileLogger.log(context, "[SMS_SUCCESS] Extracted OTP (Length: ${otpCode.length}) from $safeSender")
+                Log.d("SmsReceiver", "Found OTP of length ${otpCode.length} from $safeSender")
 
                 val status = com.opensourcebhaiya.otpsync.utils.OtpCache.recordSmsArrival(otpCode, sender)
                 if (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.SAME_SMS_DUPLICATE) {
@@ -82,8 +84,8 @@ class SmsReceiver : BroadcastReceiver() {
                 }
                 val isResentDuplicate = (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.RESENT_SAME_CODE)
                 if (isResentDuplicate) {
-                    FileLogger.log(context, "Re-sent identical SMS OTP [hidden] from $sender detected. Re-copying and broadcasting.")
-                    Log.d("SmsReceiver", "Re-sent identical SMS OTP [hidden] from $sender detected.")
+                    FileLogger.log(context, "Re-sent identical SMS OTP [hidden] from ${FileLogger.maskSender(sender)} detected. Re-copying and broadcasting.")
+                    Log.d("SmsReceiver", "Re-sent identical SMS OTP [hidden] from ${FileLogger.maskSender(sender)} detected.")
                 }
 
                 // 1. INSTANT Clipboard Copy (ONLY for fresh OTP or genuine resend, NEVER on simultaneous dual arrival!)
@@ -196,7 +198,7 @@ class SmsReceiver : BroadcastReceiver() {
                     }
                 }
             } else {
-                FileLogger.log(context, "[SMS_FAIL] No OTP recognized in SMS from $sender. Text snippet: \"${fullText.take(120)}\"")
+                FileLogger.log(context, "[SMS_FAIL] No OTP recognized in SMS from ${FileLogger.maskSender(sender)} (length: ${fullText.length})")
             }
         }
     }

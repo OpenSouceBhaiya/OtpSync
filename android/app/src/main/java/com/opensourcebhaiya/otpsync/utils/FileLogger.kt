@@ -31,6 +31,14 @@ object FileLogger {
     var lastErrorEvent: String? = null
         private set
 
+    fun maskSender(sender: String): String {
+        return if (sender.count { it.isDigit() } >= 6) {
+            "***" + sender.takeLast(3)
+        } else {
+            sender
+        }
+    }
+
     fun log(context: Context?, message: String) {
         val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
         val logLine = "[$timestamp] $message"

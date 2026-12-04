@@ -9,12 +9,16 @@
     }
     window.__otpsync_loaded = true;
 
+const IS_TOP_FRAME = (() => {
+    try { return window.self === window.top; } catch (_) { return false; }
+})();
+
 // ─── Pinned Toast Engine: Seamlessly pinned across all tabs like a sticky navbar ───
 let currentToastTimer = null;
 let isDismissing = false;
 
 function checkAndDisplayPendingToast() {
-    if (document.hidden) return; // Never render on hidden/background tabs
+    if (!IS_TOP_FRAME || document.hidden) return; // Never render on iframes or hidden/background tabs
     try {
         chrome.storage.local.get(['pendingToast'], (data) => {
             if (chrome.runtime.lastError || document.hidden) return;
@@ -28,39 +32,44 @@ function checkAndDisplayPendingToast() {
     } catch (e) { }
 }
 
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', checkAndDisplayPendingToast);
-} else {
-    checkAndDisplayPendingToast();
+if (IS_TOP_FRAME) {
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', checkAndDisplayPendingToast);
+    } else {
+        checkAndDisplayPendingToast();
+    }
+
+    // Sync across tabs immediately via storage changes
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === 'local' && changes.pendingToast) {
+            const pt = changes.pendingToast.newValue;
+            if (pt && pt.showUntil && pt.showUntil > Date.now()) {
+                if (document.hidden) return; // Strict: NEVER render on background tabs
+                const isNewToast = !changes.pendingToast.oldValue || changes.pendingToast.oldValue.otp !== pt.otp;
+                renderPinnedToast(pt.otp, pt.sender, pt.showUntil, Boolean(pt.isDuplicate), isNewToast);
+            } else {
+                dismissToast(false);
+            }
+        }
+    });
 }
 
 document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-        checkAndDisplayPendingToast();
+        if (IS_TOP_FRAME) checkAndDisplayPendingToast();
+        // Immediately re-scan auth & OTP state when user returns to this tab
+        scheduleAuthAndOtpScan(50);
+        reportUserActivity(true);
     } else {
         // Tab is hidden (user switched away): remove toast from this inactive tab immediately
-        dismissToast(false);
-    }
-});
-
-// Sync across tabs immediately via storage changes
-chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.pendingToast) {
-        const pt = changes.pendingToast.newValue;
-        if (pt && pt.showUntil && pt.showUntil > Date.now()) {
-            if (document.hidden) return; // Strict: NEVER render on background tabs
-            const isNewToast = !changes.pendingToast.oldValue || changes.pendingToast.oldValue.otp !== pt.otp;
-            renderPinnedToast(pt.otp, pt.sender, pt.showUntil, Boolean(pt.isDuplicate), isNewToast);
-        } else {
-            dismissToast(false);
-        }
+        if (IS_TOP_FRAME) dismissToast(false);
     }
 });
 
 // ─── Authentic iPhone "Ting" Glass Chime ─────────────────────────────────────
 let lastChimeTime = 0;
 function playNotificationChime() {
-    if (document.hidden) return; // Only play sound on the visible/active tab
+    if (!IS_TOP_FRAME || document.hidden) return; // Only play sound on the visible/active top frame
     const now = Date.now();
     if (now - lastChimeTime < 1500) return;
     lastChimeTime = now;
@@ -80,9 +89,15 @@ function playNotificationChime() {
     }
 }
 
-// ─── Message Listener: Show Toast & Copy ─────────────────────────────────────
+// ─── Message Listener: Show Toast & Copy & Re-scan ───────────────────────────
 {
     chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+        if (request.action === "rescan_auth_state") {
+            scheduleAuthAndOtpScan(10);
+            sendResponse({ success: true });
+            return true;
+        }
+        if (!IS_TOP_FRAME) return;
         if (request.action === "show_toast_and_copy") {
             // Write OTP to clipboard immediately
             if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -415,45 +430,12 @@ function snapThanos(element) {
     });
 }
 
-    // ─── Ultra-Advanced Universal Login & OTP Detection Engine ───────────────────
+    // ─── Ultra-Advanced Universal Shadow-DOM & Full-Frame Auth/OTP Engine ────────
     let hasSignaledLogin = false;
+    let lastLoginHeartbeat = 0;
+    let lastVisibleOtpPulse = 0;
+    let lastOtpIntentSent = 0;
     let detectionTimeout = null;
-
-    function isAuthOrLoginPage() {
-        try {
-            // 1. Strict URL check (catches authentic login/auth portals, excludes generic /account or /session pages)
-            const pathname = (window.location.pathname || '').toLowerCase();
-            const search = (window.location.search || '').toLowerCase();
-            const fullUrl = pathname + search;
-            const isStrictAuthUrl = /(^|\/|\?|&|=)(login|signin|sign-in|log-in|verify|verification|otp|2fa|mfa|two-factor|passcode)($|\/|\?|&|=)/i.test(fullUrl);
-
-            // 2. Explicit Password input on page
-            if (document.querySelector('input[type="password"]')) return true;
-
-            // 3. Segmented OTP inputs (e.g. 3-8 single char boxes)
-            const segmented = document.querySelectorAll('input[maxlength="1"], input[maxlength="2"]');
-            if (segmented.length >= 3 && segmented.length <= 8) return true;
-
-            // 4. Genuine OTP inputs (autocomplete="one-time-code" or name/id/placeholder with otp keywords)
-            const inputs = document.querySelectorAll('input:not([type="hidden"]):not([disabled])');
-            for (let i = 0; i < Math.min(inputs.length, 25); i++) {
-                if (isExplicitOtpInput(inputs[i])) return true;
-            }
-
-            // 5. If it is a strict auth URL, check for phone/tel input or login button
-            if (isStrictAuthUrl) {
-                const phoneOrUser = document.querySelector('input[type="tel"], input[name*="phone" i], input[name*="mobile" i], input[placeholder*="mobile" i], input[placeholder*="phone" i], input[autocomplete="username"]');
-                if (phoneOrUser) return true;
-
-                const authButtons = document.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"]');
-                for (let i = 0; i < Math.min(authButtons.length, 15); i++) {
-                    const text = (authButtons[i].textContent || authButtons[i].value || '').toLowerCase().trim();
-                    if (/(sign\s*in|log\s*in|send\s*otp|get\s*otp|verify)/i.test(text)) return true;
-                }
-            }
-        } catch (_) {}
-        return false;
-    }
 
     function safeSendMessage(msg) {
         try {
@@ -468,39 +450,66 @@ function snapThanos(element) {
         } catch (_) {}
     }
 
-    function detectLoginPage() {
-        if (detectionTimeout) clearTimeout(detectionTimeout);
-        detectionTimeout = setTimeout(() => {
-            const isLogin = isAuthOrLoginPage();
-            if (isLogin) {
-                if (!hasSignaledLogin) {
-                    hasSignaledLogin = true;
-                    safeSendMessage({ action: "pc_login_detected", url: window.location.hostname, title: document.title });
-                }
-            } else if (hasSignaledLogin) {
-                hasSignaledLogin = false;
-                safeSendMessage({ action: "pc_login_cleared" });
-            }
-        }, 300);
+    function sendOtpIntent(source, force = false) {
+        if (document.hidden) return;
+        const now = Date.now();
+        if (!force && now - lastOtpIntentSent < 4000) return;
+        lastOtpIntentSent = now;
+        safeSendMessage({
+            action: "otp_intent",
+            host: window.location.hostname,
+            title: document.title || '',
+            source: source
+        });
     }
 
-    // ─── True OTP Input & Button Detection ─────────────────────────────────────────
-    function isExplicitOtpButton(el) {
+    // Recursively query selectors piercing open Shadow DOMs
+    function querySelectorAllDeep(selector, root = document, results = [], depth = 0) {
+        if (!root || depth > 5 || results.length > 80) return results;
+        try {
+            const matched = root.querySelectorAll(selector);
+            for (let i = 0; i < matched.length && results.length < 80; i++) {
+                results.push(matched[i]);
+            }
+            const all = root.querySelectorAll('*');
+            for (let i = 0; i < Math.min(all.length, 400); i++) {
+                if (all[i].shadowRoot) {
+                    querySelectorAllDeep(selector, all[i].shadowRoot, results, depth + 1);
+                }
+            }
+        } catch (_) {}
+        return results;
+    }
+
+    function isElementVisible(el) {
         if (!el) return false;
-        const btnText = (el.textContent || el.value || el.getAttribute('aria-label') || '').toLowerCase().trim();
-        const hasOtpText = /\b(otp|one[- ]?time|passcode|verification\s*code|security\s*code|auth\s*code)\b/i.test(btnText) ||
-                           /\b(resend|send|request|get)\s*(otp|code|pin|sms)\b/i.test(btnText) ||
-                           /^(send otp|get otp|request otp|resend otp|verify otp|submit otp)$/i.test(btnText);
-        const hasOtpIdOrClass = (el.id && /\b(otp|resend_?code|send_?otp|get_?otp)\b/i.test(el.id)) ||
-                                (typeof el.className === 'string' && /\b(otp|resend_?code|send_?otp)\b/i.test(el.className));
-        return hasOtpText || hasOtpIdOrClass;
+        try {
+            const style = window.getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+            const rect = el.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+        } catch (_) {
+            return true;
+        }
+    }
+
+    function getInputLabelText(el) {
+        try {
+            if (el.id) {
+                const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+                if (lbl && lbl.textContent) return lbl.textContent;
+            }
+            const closestLabel = el.closest('label');
+            if (closestLabel && closestLabel.textContent) return closestLabel.textContent;
+        } catch (_) {}
+        return '';
     }
 
     function isExplicitOtpInput(el) {
         if (!el || el.tagName !== 'INPUT') return false;
         const type = (el.type || 'text').toLowerCase();
         if (type !== 'text' && type !== 'tel' && type !== 'number' && type !== 'password') return false;
-        
+
         const autocomplete = (el.getAttribute('autocomplete') || '').toLowerCase();
         if (autocomplete === 'one-time-code') return true;
 
@@ -508,81 +517,249 @@ function snapThanos(element) {
         const name = (el.name || '').toLowerCase();
         const placeholder = (el.placeholder || '').toLowerCase();
         const aria = (el.getAttribute('aria-label') || '').toLowerCase();
-        const combined = `${id} ${name} ${placeholder} ${aria}`;
+        const testId = (el.getAttribute('data-testid') || el.getAttribute('data-test') || '').toLowerCase();
+        const labelTxt = getInputLabelText(el).toLowerCase();
+        const combined = `${id} ${name} ${placeholder} ${aria} ${testId} ${labelTxt}`;
 
-        if (/\b(otp|passcode|verification[_-]?code|security[_-]?code|auth[_-]?code|2fa|mfa|two[_-]?factor)\b/i.test(combined)) {
+        if (/\b(otp|one[_ -]?time|passcode|verification[_ -]?code|security[_ -]?code|auth[_ -]?code|pin[_ -]?code|2fa|mfa|two[_ -]?factor|sms[_ -]?code|email[_ -]?code|enter[_ -]?code|tpin|mpin)\b/i.test(combined)) {
             return true;
         }
 
-        // Segmented OTP boxes (e.g. 4-8 single char boxes)
-        if (el.maxLength === 1 && (el.pattern === '[0-9]*' || type === 'tel' || type === 'number' || el.inputMode === 'numeric')) {
+        // Segmented OTP boxes (4-8 single char inputs with numeric/tel/text hints)
+        if (el.maxLength === 1 && (el.pattern === '[0-9]*' || type === 'tel' || type === 'number' || el.inputMode === 'numeric' || /digit|otp|code|pin/i.test(combined))) {
             return true;
         }
 
         return false;
     }
 
-    // ─── Active User Activity & Genuine OTP Intent Reporting ──────────────────────
-    let lastActivityReport = 0;
-    function reportUserActivity() {
+    function isPhoneOrEmailInput(el) {
+        if (!el || el.tagName !== 'INPUT') return false;
+        const type = (el.type || 'text').toLowerCase();
+        if (type === 'tel' || type === 'email' || type === 'password') return true;
+        const autocomplete = (el.getAttribute('autocomplete') || '').toLowerCase();
+        if (autocomplete === 'tel' || autocomplete === 'email' || autocomplete === 'username' || autocomplete === 'current-password') return true;
+        const meta = `${el.id || ''} ${el.name || ''} ${el.placeholder || ''} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
+        return /\b(phone|mobile|cell|email|user(name)?|login|account|pan|aadhaar|card)\b/i.test(meta);
+    }
+
+    function hasVisibleOtpPrompt() {
+        try {
+            // Check visible explicit OTP inputs first
+            const inputs = querySelectorAllDeep('input:not([type="hidden"]):not([disabled])');
+            let segmentedCount = 0;
+            for (let i = 0; i < inputs.length; i++) {
+                const inp = inputs[i];
+                if (!isElementVisible(inp)) continue;
+                if (inp.maxLength === 1 || inp.maxLength === 2) segmentedCount++;
+                if (isExplicitOtpInput(inp)) return true;
+            }
+            if (segmentedCount >= 3 && segmentedCount <= 8) return true;
+
+            // Check active prompt headings/dialogs/forms for live OTP verification UI cues
+            const promptNodes = querySelectorAllDeep('h1, h2, h3, h4, label, p, [role="dialog"] span, form span, button');
+            for (let i = 0; i < Math.min(promptNodes.length, 60); i++) {
+                const node = promptNodes[i];
+                if (!isElementVisible(node)) continue;
+                const txt = (node.textContent || '').trim();
+                if (txt.length < 4 || txt.length > 180) continue;
+                if (/(enter\s+(the\s+)?(\d[- ]?digit\s+)?(otp|code|passcode|pin|verification)|verification\s+code\s+(has\s+been\s+)?sent|otp\s+(has\s+been\s+)?sent\s+to|resend\s+(otp|code)\s+in|didn'?t\s+receive\s+(the\s+)?(otp|code)|2[- ]step\s+verification|two[- ]factor|check\s+your\s+(sms|messages|phone|email)\s+for\s+(a\s+|the\s+)?code)/i.test(txt)) {
+                    return true;
+                }
+            }
+        } catch (_) {}
+        return false;
+    }
+
+    function isAuthOrLoginPage() {
+        try {
+            const pathname = (window.location.pathname || '').toLowerCase();
+            const search = (window.location.search || '').toLowerCase();
+            const fullUrl = pathname + search;
+            const isAuthUrl = /(^|\/|\?|&|=|_|-)(login|signin|sign-in|log-in|auth|oauth|sso|verify|verification|otp|2fa|mfa|two-factor|passcode|checkout|payment|pay|acs|3ds|challenge|register|signup)($|\/|\?|&|=|_|-)/i.test(fullUrl);
+
+            if (hasVisibleOtpPrompt()) return true;
+
+            // Explicit Password, Tel, or Segmented Inputs
+            const authInputs = querySelectorAllDeep('input:not([type="hidden"]):not([disabled])');
+            for (let i = 0; i < Math.min(authInputs.length, 30); i++) {
+                const inp = authInputs[i];
+                if (!isElementVisible(inp)) continue;
+                const t = (inp.type || 'text').toLowerCase();
+                if (t === 'password' || t === 'tel') return true;
+                if (isAuthUrl && isPhoneOrEmailInput(inp)) return true;
+            }
+
+            if (isAuthUrl) {
+                const authButtons = querySelectorAllDeep('button, input[type="submit"], input[type="button"], [role="button"]');
+                for (let i = 0; i < Math.min(authButtons.length, 20); i++) {
+                    const text = (authButtons[i].textContent || authButtons[i].value || '').toLowerCase().trim();
+                    if (/(sign\s*in|log\s*in|send\s*otp|get\s*otp|request\s*otp|resend|verify|continue|next|proceed|pay|submit|authenticate)/i.test(text)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (_) {}
+        return false;
+    }
+
+    function detectLoginPage(forceRefresh = false) {
+        if (document.hidden) return;
         const now = Date.now();
-        if (now - lastActivityReport > 15000) {
+        const otpScreenVisible = hasVisibleOtpPrompt();
+        const isLogin = otpScreenVisible || isAuthOrLoginPage();
+
+        if (otpScreenVisible && (forceRefresh || now - lastVisibleOtpPulse > 15000)) {
+            lastVisibleOtpPulse = now;
+            sendOtpIntent('visible_otp_screen', forceRefresh);
+        }
+
+        if (isLogin) {
+            if (!hasSignaledLogin || forceRefresh || now - lastLoginHeartbeat > 20000) {
+                hasSignaledLogin = true;
+                lastLoginHeartbeat = now;
+                safeSendMessage({
+                    action: "pc_login_detected",
+                    url: window.location.hostname,
+                    title: document.title || ''
+                });
+            }
+        } else if (hasSignaledLogin) {
+            hasSignaledLogin = false;
+            safeSendMessage({ action: "pc_login_cleared" });
+        }
+    }
+
+    function scheduleAuthAndOtpScan(delayMs = 250) {
+        if (detectionTimeout) clearTimeout(detectionTimeout);
+        detectionTimeout = setTimeout(() => detectLoginPage(false), delayMs);
+    }
+
+    // ─── True OTP & Auth Step-1 Button Detection ──────────────────────────────────
+    function isExplicitOtpButton(el) {
+        if (!el) return false;
+        const btnText = (el.textContent || el.value || el.getAttribute('aria-label') || '').toLowerCase().trim();
+        const hasOtpText = /\b(otp|one[- ]?time|passcode|verification\s*code|security\s*code|auth\s*code|sms\s*code|email\s*code)\b/i.test(btnText) ||
+                           /\b(resend|send|request|get|generate|verify|confirm)\s*(the\s*)?(otp|code|pin|sms)\b/i.test(btnText) ||
+                           /^(send otp|get otp|request otp|resend otp|verify otp|submit otp|send code|get code|resend code|verify)$/i.test(btnText);
+        const meta = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''} ${el.getAttribute('data-testid') || ''}`.toLowerCase();
+        const hasOtpIdOrClass = /(otp|resend[_-]?code|send[_-]?otp|get[_-]?otp|verify[_-]?code|2fa|mfa)/i.test(meta);
+        return hasOtpText || hasOtpIdOrClass;
+    }
+
+    function isAuthStepButton(el) {
+        if (!el) return false;
+        const btnText = (el.textContent || el.value || el.getAttribute('aria-label') || '').toLowerCase().trim();
+        if (btnText.length === 0 || btnText.length > 60) return false;
+        return /^(continue|next|proceed|submit|log\s*in|sign\s*in|sign\s*up|get\s*started|verify|confirm|authenticate|pay|pay\s*now|send)$/i.test(btnText) ||
+               /(continue|log\s*in|sign\s*in|proceed\s*to\s*pay|verify\s*account)/i.test(btnText);
+    }
+
+    function formContainsAuthInput(container) {
+        if (!container) return false;
+        const inputs = container.querySelectorAll('input:not([type="hidden"]):not([disabled])');
+        for (let i = 0; i < inputs.length; i++) {
+            if (isExplicitOtpInput(inputs[i]) || isPhoneOrEmailInput(inputs[i])) return true;
+        }
+        return false;
+    }
+
+    // ─── Active User Activity & Multi-Signal OTP Intent Reporting ─────────────────
+    let lastActivityReport = 0;
+    function reportUserActivity(force = false) {
+        if (document.hidden) return;
+        const now = Date.now();
+        if (force || now - lastActivityReport > 10000) {
             lastActivityReport = now;
             safeSendMessage({ action: "user_activity" });
         }
     }
 
-    window.addEventListener('keydown', reportUserActivity, { passive: true });
-    window.addEventListener('pointerdown', reportUserActivity, { passive: true });
-
-    // Listen to user clicking a genuine "Send OTP" / "Resend Code" button
-    document.addEventListener('click', (e) => {
+    window.addEventListener('keydown', (e) => {
         reportUserActivity();
-        const target = e.target;
-        if (!target) return;
-        const el = target.closest('button, a, input[type="button"], input[type="submit"], [role="button"], div[role="button"], span[role="button"]');
-        if (el && isExplicitOtpButton(el)) {
-            safeSendMessage({
-                action: "otp_intent",
-                host: window.location.hostname,
-                title: document.title
-            });
+        if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT') {
+            const target = e.target;
+            if (isExplicitOtpInput(target) || isPhoneOrEmailInput(target) || isAuthOrLoginPage()) {
+                sendOtpIntent('enter_key_submit', true);
+            }
         }
-    }, { passive: true });
+    }, { capture: true, passive: true });
 
-    // ONLY when focusing or typing in a GENUINE OTP input box, report OTP intent
+    window.addEventListener('pointerdown', () => reportUserActivity(), { capture: true, passive: true });
+    window.addEventListener('mousemove', () => reportUserActivity(), { passive: true });
+    window.addEventListener('scroll', () => reportUserActivity(), { passive: true });
+
+    // Capture phase ensures even framework event.stopPropagation() buttons are caught!
+    document.addEventListener('click', (e) => {
+        reportUserActivity(true);
+        const path = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
+        for (let i = 0; i < Math.min(path.length, 6); i++) {
+            const node = path[i];
+            if (!node || node.nodeType !== 1) continue;
+            const tag = node.tagName;
+            const role = node.getAttribute && node.getAttribute('role');
+            const isClickable = tag === 'BUTTON' || tag === 'A' || role === 'button' ||
+                                (tag === 'INPUT' && (node.type === 'submit' || node.type === 'button'));
+            if (!isClickable) continue;
+
+            if (isExplicitOtpButton(node)) {
+                sendOtpIntent('explicit_otp_button_click', true);
+                return;
+            }
+            if (isAuthStepButton(node)) {
+                const parentForm = node.closest('form') || node.closest('[role="dialog"]') || document;
+                if (isAuthOrLoginPage() || formContainsAuthInput(parentForm)) {
+                    sendOtpIntent('auth_step_button_click', true);
+                    return;
+                }
+            }
+        }
+    }, { capture: true, passive: true });
+
+    // Catch native form submits in auth/login flows
+    document.addEventListener('submit', (e) => {
+        reportUserActivity(true);
+        if (formContainsAuthInput(e.target) || isAuthOrLoginPage()) {
+            sendOtpIntent('auth_form_submit', true);
+        }
+    }, { capture: true, passive: true });
+
+    // Focusing or typing in an OTP box immediately pulses intent
     document.addEventListener('focusin', (e) => {
         reportUserActivity();
-        const target = e.target;
+        const path = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
+        const target = path[0] || e.target;
         if (target && isExplicitOtpInput(target)) {
-            safeSendMessage({
-                action: "otp_intent",
-                host: window.location.hostname,
-                title: document.title
-            });
+            sendOtpIntent('otp_input_focus', true);
         }
-    }, { passive: true });
+    }, { capture: true, passive: true });
 
     document.addEventListener('input', (e) => {
         reportUserActivity();
-        const target = e.target;
+        const path = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
+        const target = path[0] || e.target;
         if (target && isExplicitOtpInput(target)) {
-            safeSendMessage({
-                action: "otp_intent",
-                host: window.location.hostname,
-                title: document.title
-            });
+            sendOtpIntent('otp_input_typing', false);
+        } else if (target && isPhoneOrEmailInput(target) && isAuthOrLoginPage()) {
+            detectLoginPage(false);
         }
-    }, { passive: true });
+    }, { capture: true, passive: true });
 
     // SPA routing changes (React / Vue / Angular / Next.js)
-    window.addEventListener('popstate', () => detectLoginPage(), { passive: true });
-    window.addEventListener('hashchange', () => detectLoginPage(), { passive: true });
+    window.addEventListener('popstate', () => scheduleAuthAndOtpScan(150), { passive: true });
+    window.addEventListener('hashchange', () => scheduleAuthAndOtpScan(150), { passive: true });
 
-    detectLoginPage();
+    // Continuous heartbeat refresh every 20s while user stays actively on an Auth/OTP page (never expires after 45s!)
+    setInterval(() => {
+        if (!document.hidden && (hasSignaledLogin || hasVisibleOtpPrompt())) {
+            detectLoginPage(false);
+        }
+    }, 20000);
+
+    scheduleAuthAndOtpScan(100);
     const targetRoot = document.body || document.documentElement;
     if (targetRoot) {
-        const observer = new MutationObserver(() => detectLoginPage());
+        const observer = new MutationObserver(() => scheduleAuthAndOtpScan(250));
         observer.observe(targetRoot, { childList: true, subtree: true, attributes: true, attributeFilter: ['type', 'class', 'style'] });
     }
 
