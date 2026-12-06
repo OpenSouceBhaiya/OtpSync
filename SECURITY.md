@@ -73,6 +73,16 @@
 - **Fixed On**: 2026-12-04
 - **Action**: Replaced cleartext OTP codes and raw message bodies with character lengths only; added `FileLogger.maskSender()` to redact phone numbers containing 6+ digits (`***XXX`); validated device UUIDs via strict regex (`^[a-zA-Z0-9_-]{10,64}$`) before constructing HTTPS REST URLs in `FirebaseManager.kt`. Chrome `webRequest` OTP trigger detection inspects non-blocking URL path/query tokens only and never reads form values, headers, cookies, or request bodies.
 
+### 8. [HIGH] Chrome Extension MV3 Alarm Crash, Frame Clearing Race & Toast Visibility Bug
+- **Locations**: `extension/background.js`, `extension/content.js`, `extension/popup.js`
+- **Issues Fixed On 2026-12-06**:
+  1. Removed invalid `.catch()` chained onto callback-based `chrome.runtime.sendMessage(..., cb)` in `keepAlive` alarm (`TypeError` crashing periodic SSE recovery).
+  2. Hoisted top-level state declarations (`isListening`, `currentIconState`, `activeLoginFrames`, `offscreenSetupPromise`) above event listeners to prevent Temporal Dead Zone errors; added offscreen creation mutex (`offscreenSetupPromise`).
+  3. Scoped `activeLoginFrames` per `(tabId, frameId)` so unrelated tracker/captcha sub-iframes clearing never wipe the active tab's `pcLoginActive` state in Firebase.
+  4. Scoped `webRequest` OTP cooldown per active tab (`webRequestCooldownByTab`) so background tabs never throttle the foreground tab's OTP request.
+  5. Updated `chrome.windows.getLastFocused` to filter `windowTypes: ['normal']` with runtime error checks so DevTools/popup windows never block in-page toasts.
+  6. Handled re-sent OTP arrival during mid-dismissal Thanos snap (`isDismissing`), Shadow-DOM `<label>` lookups (`getRootNode()`), nested container `scroll` capture, and UI null guards in `popup.js`.
+
 ---
 
 ## Open Items / Needs User Decision
@@ -86,3 +96,4 @@
 - **Never call raw `DataSnapshot.getValue(Class)` without safe fallbacks**: Remote Firebase RTDB fields may occasionally receive HashMaps or unexpected types from extensions or APIs. Always use `safeString()`, `safeBoolean()`, and `safeLong()`, and protect all `ValueEventListener.onDataChange` listeners with `try-catch`.
 - **Never subtract unsynchronized PC vs Phone client clocks with `in 0..THRESHOLD`**: Even 1ms of clock skew causes `-delta` to fail `in 0..THRESHOLD` and breaks all OTP delivery. Always write Firebase server timestamps (`{".sv": "timestamp"}`), sync `serverTimeOffsetMs`, and allow skew tolerance.
 - **Never declare Kotlin class properties AFTER an `init {}` block that reads them (directly or via called methods)**: Kotlin executes property initializers and `init {}` blocks strictly top-to-bottom. Placing `private val deviceListeners = mutableMapOf(...)` below `init {}` left it `null` during `init {}` execution, causing an immediate `NullPointerException` on app launch. Always declare all properties/StateFlows/maps ABOVE `init {}`.
+- **Always repack `OTPSync-Extension.zip` whenever assembling new APKs/AAB**: Keep `Public Launch/In Github Now/OTPSync-Extension.zip` synchronized with every APK/AAB release cycle, even if no edits were made to `extension/`.

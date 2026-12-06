@@ -418,6 +418,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const modal = document.getElementById('confirm-modal');
                 const cancelBtn = document.getElementById('modal-cancel-btn');
                 const confirmBtn = document.getElementById('modal-confirm-btn');
+                if (!modal || !cancelBtn || !confirmBtn) return;
                 modal.classList.remove('hidden');
                 cancelBtn.onclick = () => modal.classList.add('hidden');
                 confirmBtn.onclick = async () => {
@@ -445,11 +446,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     // ─── Re-login Button ──────────────────────────────────────────────────────
-    reloginBtn.addEventListener('click', async () => {
-        chrome.runtime.sendMessage({ action: "stop_listening" }).catch(() => {});
-        await chrome.storage.local.clear();
-        window.location.reload();
-    });
+    if (reloginBtn) {
+        reloginBtn.addEventListener('click', async () => {
+            chrome.runtime.sendMessage({ action: "stop_listening" }).catch(() => {});
+            await chrome.storage.local.clear();
+            window.location.reload();
+        });
+    }
 
     // ─── Status Loop ──────────────────────────────────────────────────────────
     function startStatusLoop(uuid) {
@@ -647,9 +650,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             let timeLeft = Math.max(0, Math.floor((qrExpiresAt - Date.now()) / 1000));
             const m = Math.floor(timeLeft / 60).toString().padStart(2, '0');
             const s = (timeLeft % 60).toString().padStart(2, '0');
-            timerText.innerText = `${m}:${s}`;
-            if (timeLeft <= 30) timerContainer.classList.add('expiring');
-            else timerContainer.classList.remove('expiring');
+            if (timerText) timerText.textContent = `${m}:${s}`;
+            if (timerContainer) {
+                if (timeLeft <= 30) timerContainer.classList.add('expiring');
+                else timerContainer.classList.remove('expiring');
+            }
             return timeLeft;
         }
         updateTimerUI();

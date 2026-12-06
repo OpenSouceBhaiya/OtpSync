@@ -163,8 +163,14 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
 
     let toast = document.getElementById('otpsync-toast');
     if (toast) {
-        // If the exact same OTP arrives again:
-        if (toast.dataset.otp === otp) {
+        if (isDismissing || toast.style.visibility === 'hidden') {
+            if (currentToastTimer) clearTimeout(currentToastTimer);
+            currentToastTimer = null;
+            toast.remove();
+            toast = null;
+            isDismissing = false;
+        } else if (toast.dataset.otp === otp) {
+            // Exact same OTP arrived again while toast is still visible:
             const titleEl = toast.querySelector('.mailsync-toast-title');
             if (titleEl) titleEl.textContent = toastTitle;
             const senderEl = toast.querySelector('.mailsync-toast-sender');
@@ -185,13 +191,13 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
                 dismissToast(true);
             }, calculatedRemaining);
             return;
+        } else {
+            // Different OTP arrived: remove old one cleanly
+            if (currentToastTimer) clearTimeout(currentToastTimer);
+            currentToastTimer = null;
+            toast.remove();
+            toast = null;
         }
-
-        // Different OTP arrived: remove old one cleanly
-        if (currentToastTimer) clearTimeout(currentToastTimer);
-        currentToastTimer = null;
-        toast.remove();
-        toast = null;
     }
 
     isDismissing = false;
@@ -496,7 +502,9 @@ function snapThanos(element) {
     function getInputLabelText(el) {
         try {
             if (el.id) {
-                const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+                const rootNode = typeof el.getRootNode === 'function' ? el.getRootNode() : document;
+                const lbl = (rootNode && typeof rootNode.querySelector === 'function' ? rootNode : document).querySelector(`label[for="${CSS.escape(el.id)}"]`)
+                    || document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
                 if (lbl && lbl.textContent) return lbl.textContent;
             }
             const closestLabel = el.closest('label');
@@ -557,7 +565,7 @@ function snapThanos(element) {
             if (segmentedCount >= 3 && segmentedCount <= 8) return true;
 
             // Check active prompt headings/dialogs/forms for live OTP verification UI cues
-            const promptNodes = querySelectorAllDeep('h1, h2, h3, h4, label, p, [role="dialog"] span, form span, button');
+            const promptNodes = querySelectorAllDeep('h1, h2, h3, h4, [role="heading"], label, p, [role="dialog"] span, form span, button, [class*="title" i], [class*="otp" i], [class*="verify" i]');
             for (let i = 0; i < Math.min(promptNodes.length, 60); i++) {
                 const node = promptNodes[i];
                 if (!isElementVisible(node)) continue;
@@ -657,7 +665,7 @@ function snapThanos(element) {
 
     function formContainsAuthInput(container) {
         if (!container) return false;
-        const inputs = container.querySelectorAll('input:not([type="hidden"]):not([disabled])');
+        const inputs = querySelectorAllDeep('input:not([type="hidden"]):not([disabled])', container);
         for (let i = 0; i < inputs.length; i++) {
             if (isExplicitOtpInput(inputs[i]) || isPhoneOrEmailInput(inputs[i])) return true;
         }
@@ -687,7 +695,7 @@ function snapThanos(element) {
 
     window.addEventListener('pointerdown', () => reportUserActivity(), { capture: true, passive: true });
     window.addEventListener('mousemove', () => reportUserActivity(), { passive: true });
-    window.addEventListener('scroll', () => reportUserActivity(), { passive: true });
+    document.addEventListener('scroll', () => reportUserActivity(), { capture: true, passive: true });
 
     // Capture phase ensures even framework event.stopPropagation() buttons are caught!
     document.addEventListener('click', (e) => {
@@ -757,10 +765,17 @@ function snapThanos(element) {
     }, 20000);
 
     scheduleAuthAndOtpScan(100);
-    const targetRoot = document.body || document.documentElement;
-    if (targetRoot) {
-        const observer = new MutationObserver(() => scheduleAuthAndOtpScan(250));
-        observer.observe(targetRoot, { childList: true, subtree: true, attributes: true, attributeFilter: ['type', 'class', 'style'] });
+    const attachDomObserver = () => {
+        const targetRoot = document.body || document.documentElement;
+        if (targetRoot) {
+            const observer = new MutationObserver(() => scheduleAuthAndOtpScan(250));
+            observer.observe(targetRoot, { childList: true, subtree: true, attributes: true, attributeFilter: ['type', 'class', 'style'] });
+        }
+    };
+    if (document.body || document.documentElement) {
+        attachDomObserver();
+    } else {
+        document.addEventListener('DOMContentLoaded', attachDomObserver, { once: true });
     }
 
     window.__otpsync_checkToast = checkAndDisplayPendingToast;

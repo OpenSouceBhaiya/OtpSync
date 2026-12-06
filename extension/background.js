@@ -1,5 +1,19 @@
 // background.js — OTP Sync Chrome Extension
 
+// Top-level state (initialized before listeners to avoid Temporal Dead Zone errors)
+const SERVER_TS = { ".sv": "timestamp" };
+let lastHeartbeatPushMs = 0;
+let isListening = false;
+let lastHandledOtp = null;
+let lastHandledTime = 0;
+let lastDeliveredOtp = null;
+let lastDeliveredTime = 0;
+let iconAnimInterval = null;
+let currentIconState = 'none';
+let currentUuid = null;
+let offscreenSetupPromise = null;
+const activeLoginFrames = new Map(); // tabId -> Set of frameKeys ("tabId:frameId")
+
 self.addEventListener('unhandledrejection', (event) => {
     if (event.reason && event.reason.message && (
         event.reason.message.includes('No SW') ||
@@ -24,9 +38,6 @@ try {
 } catch (_) {}
 
 // ─── Real-time Device Heartbeat & Status Sync ────────────────────────────────
-const SERVER_TS = { ".sv": "timestamp" };
-let lastHeartbeatPushMs = 0;
-
 function extractHostSafe(urlStr) {
     if (!urlStr) return '';
     try {
@@ -158,15 +169,16 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
         if (!hasDoc) {
             await startListening(data.uuid, data.aesKey, true);
         } else {
-            chrome.runtime.sendMessage({ target: 'offscreen', type: 'ping-sse' }, (response) => {
-                if (chrome.runtime.lastError || !response || !response.alive) {
-                    startListening(data.uuid, data.aesKey, true);
+            try {
+                const response = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'ping-sse' });
+                if (!response || !response.alive) {
+                    await startListening(data.uuid, data.aesKey, true);
                 } else {
-                    fetchOtpImmediately(data.uuid, data.aesKey);
+                    await fetchOtpImmediately(data.uuid, data.aesKey);
                 }
-            }).catch(() => {
-                startListening(data.uuid, data.aesKey, true);
-            });
+            } catch (_) {
+                await startListening(data.uuid, data.aesKey, true);
+            }
         }
     } catch(e) { /* silent */ }
 });
@@ -235,6 +247,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     } else if (message.action === "start_listening") {
         chrome.storage.local.get(['uuid', 'aesKey'], (data) => {
             if (data.uuid && data.aesKey) {
+                sendDeviceHeartbeat(data.uuid, true, true);
+                fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/extVersion.json`, {
+                    method: 'PUT',
+                    body: '3'
+                }).catch(() => {});
                 startListening(data.uuid, data.aesKey, true);
             }
         });
@@ -253,10 +270,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         copyToClipboard(message.text);
     } else if (message.action === "pc_login_detected") {
         const senderTab = sender && sender.tab ? sender.tab : null;
-        if (senderTab && senderTab.id) {
-            activeLoginTabs.add(senderTab.id);
+        if (senderTab && senderTab.id !== undefined) {
+            const frameId = (sender && sender.frameId !== undefined) ? sender.frameId : 0;
+            if (!activeLoginFrames.has(senderTab.id)) activeLoginFrames.set(senderTab.id, new Set());
+            activeLoginFrames.get(senderTab.id).add(frameId);
         }
-        const tabHost = senderTab ? extractHostSafe(senderTab.url) : '';
+        const tabUrl = senderTab ? (senderTab.url || senderTab.pendingUrl || '') : '';
+        const tabHost = extractHostSafe(tabUrl);
         const tabTitle = senderTab ? (senderTab.title || '').substring(0, 100) : '';
         const frameHost = (message.url || tabHost || '').toLowerCase();
         const combinedTitle = (message.title || tabTitle || '').substring(0, 100);
@@ -276,10 +296,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             }).catch(() => {});
         });
     } else if (message.action === "pc_login_cleared") {
-        if (sender && sender.tab && sender.tab.id) {
-            activeLoginTabs.delete(sender.tab.id);
+        const senderTab = sender && sender.tab ? sender.tab : null;
+        if (senderTab && senderTab.id !== undefined && activeLoginFrames.has(senderTab.id)) {
+            const frameId = (sender && sender.frameId !== undefined) ? sender.frameId : 0;
+            const frameSet = activeLoginFrames.get(senderTab.id);
+            frameSet.delete(frameId);
+            if (frameSet.size === 0) activeLoginFrames.delete(senderTab.id);
         }
-        if (activeLoginTabs.size === 0) {
+        if (activeLoginFrames.size === 0) {
             chrome.storage.local.get(['uuid'], (data) => {
                 if (!data.uuid) return;
                 fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/pcLoginActive.json`, {
@@ -289,7 +313,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
     } else if (message.action === "otp_intent") {
         const senderTab = sender && sender.tab ? sender.tab : null;
-        const tabHost = senderTab ? extractHostSafe(senderTab.url) : '';
+        const tabUrl = senderTab ? (senderTab.url || senderTab.pendingUrl || '') : '';
+        const tabHost = extractHostSafe(tabUrl);
         const tabTitle = senderTab ? (senderTab.title || '').substring(0, 100) : '';
         const frameHost = (message.host || tabHost || '').toLowerCase();
         const combinedTitle = (message.title || tabTitle || '').substring(0, 100);
@@ -386,22 +411,11 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
     });
 });
 
-// ─── State ───────────────────────────────────────────────────────────────────
-let isListening = false;
-let lastHandledOtp = null;
-let lastHandledTime = 0;
-let lastDeliveredOtp = null;
-let lastDeliveredTime = 0;
-let iconAnimInterval = null;
-let currentIconState = 'none';
-// Track current UUID so we know if a new QR scan happened
-let currentUuid = null;
-const activeLoginTabs = new Set();
-
+// Tab closure cleans up only that tab's frame auth entries
 chrome.tabs.onRemoved.addListener((tabId) => {
-    if (activeLoginTabs.has(tabId)) {
-        activeLoginTabs.delete(tabId);
-        if (activeLoginTabs.size === 0) {
+    if (activeLoginFrames.has(tabId)) {
+        activeLoginFrames.delete(tabId);
+        if (activeLoginFrames.size === 0) {
             chrome.storage.local.get(['uuid'], (data) => {
                 if (data.uuid) {
                     fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/pcLoginActive.json`, {
@@ -527,30 +541,42 @@ async function startListening(uuid, aesKeyBase64, force = false) {
 
     setToolbarIcon('active');
 
-    // Only create/recreate offscreen doc if force=true (new QR scan or crash recovery)
-    // Do NOT destroy it on routine alarm wakeups — that would kill the SSE connection!
-    try {
-        const hasDoc = await chrome.offscreen.hasDocument();
-        if (force || !hasDoc) {
-            if (hasDoc) {
-                await chrome.runtime.sendMessage({ target: 'offscreen', type: 'suppress-unload-inactive' }).catch(() => {});
-                await chrome.offscreen.closeDocument().catch(() => {});
-                await new Promise(resolve => setTimeout(resolve, 250)); // allow time for actual teardown
-            }
-            await chrome.offscreen.createDocument({
-                url: 'offscreen.html',
-                reasons: ['CLIPBOARD', 'AUDIO_PLAYBACK'],
-                justification: 'SSE Connection, Clipboard and Audio chime'
-            });
-            // Wait for offscreen doc to initialize its message listener
-            await new Promise(resolve => setTimeout(resolve, 400));
+    // Serialize offscreen creation/teardown via singleton promise to avoid race errors
+    const ensureOffscreenAndStartSse = async () => {
+        if (offscreenSetupPromise) {
+            await offscreenSetupPromise;
+            return;
         }
-        chrome.runtime.sendMessage({ target: 'offscreen', type: 'start-sse', uuid }).catch(() => {});
+        offscreenSetupPromise = (async () => {
+            try {
+                const hasDoc = await chrome.offscreen.hasDocument();
+                if (force || !hasDoc) {
+                    if (hasDoc) {
+                        await chrome.runtime.sendMessage({ target: 'offscreen', type: 'suppress-unload-inactive' }).catch(() => {});
+                        await chrome.offscreen.closeDocument().catch(() => {});
+                        await new Promise(resolve => setTimeout(resolve, 250));
+                    }
+                    await chrome.offscreen.createDocument({
+                        url: 'offscreen.html',
+                        reasons: ['CLIPBOARD', 'AUDIO_PLAYBACK'],
+                        justification: 'SSE Connection, Clipboard and Audio chime'
+                    });
+                    await new Promise(resolve => setTimeout(resolve, 400));
+                }
+                chrome.runtime.sendMessage({ target: 'offscreen', type: 'start-sse', uuid }).catch(() => {});
+            } finally {
+                offscreenSetupPromise = null;
+            }
+        })();
+        await offscreenSetupPromise;
+    };
+
+    try {
+        await ensureOffscreenAndStartSse();
     } catch (e) {
-        if (!e.message.includes("single offscreen document")) {
+        if (!e.message || !e.message.includes("single offscreen document")) {
             reportGlobalError("Failed to start SSE: " + e.message);
         } else {
-            // Document already exists due to race condition, safe to just send message
             chrome.runtime.sendMessage({ target: 'offscreen', type: 'start-sse', uuid }).catch(() => {});
         }
     }
@@ -826,10 +852,15 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
             }
 
             // Decide between In-Page Slide-In Toast vs Windows Desktop Notification
-            chrome.windows.getLastFocused({ populate: true }, (focusedWindow) => {
-                const isChromeFocused = focusedWindow && focusedWindow.focused && (focusedWindow.state !== 'minimized');
-                const activeTab = (focusedWindow && focusedWindow.tabs) ? focusedWindow.tabs.find(t => t.active) : null;
-                const isNormalWebTab = activeTab && !isRestrictedUrl(activeTab.url);
+            chrome.windows.getLastFocused({ populate: true, windowTypes: ['normal'] }, (focusedWindow) => {
+                if (chrome.runtime.lastError || !focusedWindow) {
+                    showDesktopNotification(otpCode, sender, isResentDuplicate);
+                    return;
+                }
+                const isChromeFocused = focusedWindow.focused && (focusedWindow.state !== 'minimized');
+                const activeTab = focusedWindow.tabs ? focusedWindow.tabs.find(t => t.active) : null;
+                const activeUrl = activeTab ? (activeTab.url || activeTab.pendingUrl || '') : '';
+                const isNormalWebTab = activeTab && !isRestrictedUrl(activeUrl);
 
                 if (isChromeFocused && isNormalWebTab) {
                     // User is actively in Chrome viewing a real webpage!
@@ -1052,8 +1083,8 @@ try {
 // ─── Chrome Network-Layer OTP Request Radar (webRequest) ──────────────────────
 // Non-blocking URL-path-only inspection catches OTP/2FA/3DS API calls even on
 // custom SPA buttons, icons, auto-triggered phone inputs, or nested gateways.
-const OTP_API_URL_REGEX = /(\/|_|-|\?|=)(send[-_.]?otp|request[-_.]?otp|gen(erate)?[-_.]?otp|resend[-_.]?otp|verify[-_.]?otp|sendverificationcode|sendphoneverification|startverification|send[-_.]?code|resend[-_.]?code|sms[-_.]?otp|email[-_.]?otp|one[-_.]?time[-_.]?(password|code)|mfa\/challenge|2fa\/(send|challenge)|auth\/challenge|pareq|creq|acs[./]|3ds[./])/i;
-let lastWebRequestSignalMs = 0;
+const OTP_API_URL_REGEX = /(\/|_|-|\?|=|^)(send[-_.]?otp|request[-_.]?otp|gen(erate)?[-_.]?otp|resend[-_.]?otp|verify[-_.]?otp|otp[-_.]?verify|otp(\/|$|\?|&)|sendverificationcode|sendphoneverification|startverification|send[-_.]?code|resend[-_.]?code|verify[-_.]?code|sms[-_.]?otp|email[-_.]?otp|one[-_.]?time[-_.]?(password|code)|mfa\/challenge|2fa\/(send|challenge)|auth\/challenge|pareq|creq|acs[./]|3ds[./])/i;
+const webRequestCooldownByTab = new Map();
 
 try {
     if (chrome.webRequest && chrome.webRequest.onBeforeRequest) {
@@ -1075,15 +1106,24 @@ try {
                     if (!isLikelyOtpCall) return;
 
                     const now = Date.now();
-                    if (now - lastWebRequestSignalMs < 3000) return;
-                    lastWebRequestSignalMs = now;
+                    const prevTabMs = webRequestCooldownByTab.get(details.tabId) || 0;
+                    if (now - prevTabMs < 2000) return;
 
                     chrome.tabs.get(details.tabId, (tab) => {
-                        if (chrome.runtime.lastError || !tab || isRestrictedUrl(tab.url)) return;
+                        if (chrome.runtime.lastError || !tab) return;
+                        const tabUrl = tab.url || tab.pendingUrl || '';
+                        if (isRestrictedUrl(tabUrl) || !tab.active) return;
+
+                        webRequestCooldownByTab.set(details.tabId, Date.now());
+                        if (webRequestCooldownByTab.size > 30) {
+                            const firstKey = webRequestCooldownByTab.keys().next().value;
+                            webRequestCooldownByTab.delete(firstKey);
+                        }
+
                         chrome.storage.local.get(['uuid'], (data) => {
                             if (!data.uuid) return;
                             const apiHost = parsed.hostname.toLowerCase();
-                            const tabHost = extractHostSafe(tab.url);
+                            const tabHost = extractHostSafe(tabUrl);
                             const tabTitle = (tab.title || '').substring(0, 100);
                             sendDeviceHeartbeat(data.uuid, true, true);
                             fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/otpIntent.json`, {
