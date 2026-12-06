@@ -86,6 +86,14 @@ class SettingsViewModel(
         }
     }
 
+    private val _isNotificationOnlyMode = MutableStateFlow(settingsManager.isNotificationOnlyModeEnabled())
+    val isNotificationOnlyMode: StateFlow<Boolean> = _isNotificationOnlyMode.asStateFlow()
+
+    private val _hasSeenOnboarding = MutableStateFlow(settingsManager.hasSeenOnboarding())
+    val hasSeenOnboarding: StateFlow<Boolean> = _hasSeenOnboarding.asStateFlow()
+
+    private val deviceListeners = mutableMapOf<String, com.google.firebase.database.ValueEventListener>()
+
     private val prefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sharedPreferences, key ->
         if (key == "revoked_accounts") {
             _revokedAccounts.value = sharedPreferences.getStringSet("revoked_accounts", emptySet())?.toSet() ?: emptySet()
@@ -129,8 +137,6 @@ class SettingsViewModel(
         // Attach single deduplicated real-time listener per linked device
         refreshLinkedDevices()
     }
-
-    private val deviceListeners = mutableMapOf<String, com.google.firebase.database.ValueEventListener>()
 
     private fun handleDeviceSnapshot(uuid: String, snapshot: com.google.firebase.database.DataSnapshot) {
         try {
@@ -424,9 +430,6 @@ class SettingsViewModel(
         _isBackendSyncEnabled.value = enabled
     }
 
-    private val _isNotificationOnlyMode = MutableStateFlow(settingsManager.isNotificationOnlyModeEnabled())
-    val isNotificationOnlyMode: StateFlow<Boolean> = _isNotificationOnlyMode.asStateFlow()
-
     fun setNotificationOnlyMode(enabled: Boolean) {
         settingsManager.setNotificationOnlyModeEnabled(enabled)
         _isNotificationOnlyMode.value = enabled
@@ -453,9 +456,6 @@ class SettingsViewModel(
             com.opensourcebhaiya.otpsync.service.ServiceHelper.stopForegroundService(context)
         }
     }
-    
-    private val _hasSeenOnboarding = MutableStateFlow(settingsManager.hasSeenOnboarding())
-    val hasSeenOnboarding: StateFlow<Boolean> = _hasSeenOnboarding.asStateFlow()
     
     val appOpenCount: Int get() = settingsManager.getAppOpenCount()
 
