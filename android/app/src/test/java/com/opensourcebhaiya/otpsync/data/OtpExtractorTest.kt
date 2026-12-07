@@ -684,5 +684,45 @@ class OtpExtractorTest {
         val de1 = "Ihr Bestätigungscode lautet 572916. Bitte geben Sie diesen Code ein."
         assertEquals("572916", OtpExtractor.extractOtp(null, "Service", de1, null, 0L)?.code)
     }
+
+    @Test
+    fun testRedosAndLongGmailAdversarialPerformance() {
+        val adversarial1 = "Google Account security activity notice   " +
+            "important update regarding your recovery email address and sign in settings   ".repeat(8) +
+            " code verification warning disclaimer reference 20261207."
+        val adversarial2 = "Google " + "alpha beta gamma delta   ".repeat(30) +
+            "code de " + "service ".repeat(20) +
+            "0\n \n \n \n1\n \n2\n \n3 4 5 6 " +
+            "Microsoft Apple Amazon Flipkart " + "word ".repeat(200) + "99"
+
+        // Warm up once so class-load Regex compilation is separated from steady-state ReDoS latency
+        assertNull(OtpExtractor.extractOtp(null, "Google", "Warmup check without digits", null, 0L))
+        assertNull(OtpExtractor.extractOtp(null, "Google", "Google Account update 12", null, 0L))
+
+        val startNs = System.nanoTime()
+        assertNull(OtpExtractor.extractOtp(null, "Google", adversarial1, null, 0L))
+        assertNull(OtpExtractor.extractOtp(null, "Gmail", adversarial2, null, 0L))
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+
+        org.junit.Assert.assertTrue(
+            "Adversarial Gmail extraction took ${elapsedMs}ms (expected < 300ms)",
+            elapsedMs < 300L
+        )
+    }
+
+    @Test
+    fun testFourDigitYearOtpWithExplicitLabel() {
+        val otpMsg = "Your verification code is 2026. Valid for 10 minutes."
+        assertEquals("2026", OtpExtractor.extractOtp(null, "Service", otpMsg, null, 0L)?.code)
+
+        val footerMsg = "Copyright 2026 Google LLC. All rights reserved. Your order was delivered."
+        assertNull(OtpExtractor.extractOtp(null, "Google", footerMsg, null, 0L))
+    }
+
+    @Test
+    fun testMultiLineCodeWithTrailingSpaces() {
+        val email = "Your security code is below   \n\n  948271   \n\nNever share this code."
+        assertEquals("948271", OtpExtractor.extractOtp(null, "Microsoft", email, null, 0L)?.code)
+    }
 }
 

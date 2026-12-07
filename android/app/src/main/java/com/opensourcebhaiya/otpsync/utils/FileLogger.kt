@@ -13,6 +13,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedDeque
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 object FileLogger {
     private const val TAG = "OTP-Sync-Logger"
@@ -21,6 +23,12 @@ object FileLogger {
     private const val MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024 // 2 MB
 
     private val memoryLogs = ConcurrentLinkedDeque<String>()
+    private val fileLock = Any()
+    @Volatile
+    private var logdAvailable: Boolean = true
+    private val diskExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "OtpSync-FileLogger").apply { isDaemon = true }
+    }
 
     var lastSmsEvent: String? = null
         private set
@@ -43,10 +51,13 @@ object FileLogger {
         val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
         val logLine = "[$timestamp] $message"
         
-        try {
-            Log.d(TAG, logLine)
-        } catch (_: Throwable) {
-            println("$TAG: $logLine")
+        if (logdAvailable) {
+            try {
+                Log.d(TAG, logLine)
+            } catch (_: Throwable) {
+                logdAvailable = false
+                println("$TAG: $logLine")
+            }
         }
 
         memoryLogs.addLast(logLine)
@@ -69,18 +80,25 @@ object FileLogger {
         }
 
         if (context == null) return
-        try {
-            val logFile = File(context.cacheDir, FILE_NAME)
-            if (logFile.exists() && logFile.length() > MAX_FILE_SIZE_BYTES) {
-                val lines = logFile.readLines()
-                val keepLines = lines.takeLast(lines.size / 2)
-                logFile.writeText(keepLines.joinToString("\n") + "\n")
+        val appContext = context.applicationContext ?: context
+        diskExecutor.execute {
+            synchronized(fileLock) {
+                try {
+                    val logFile = File(appContext.cacheDir, FILE_NAME)
+                    if (logFile.exists() && logFile.length() > MAX_FILE_SIZE_BYTES) {
+                        val lines = logFile.readLines()
+                        val keepLines = lines.takeLast(lines.size / 2)
+                        logFile.writeText(keepLines.joinToString("\n") + "\n")
+                    }
+                    PrintWriter(FileWriter(logFile, true)).use { writer ->
+                        writer.println(logLine)
+                    }
+                } catch (e: Exception) {
+                    try {
+                        Log.e(TAG, "Failed to write to log file", e)
+                    } catch (_: Throwable) {}
+                }
             }
-            PrintWriter(FileWriter(logFile, true)).use { writer ->
-                writer.println(logLine)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to write to log file", e)
         }
     }
 
@@ -97,16 +115,25 @@ object FileLogger {
         logError(context, "ERROR", message, throwable)
     }
 
+    private fun flushDiskWrites() {
+        try {
+            diskExecutor.submit { }.get(1500, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {}
+    }
+
     fun getAllLogs(context: Context): String {
-        return try {
-            val logFile = File(context.cacheDir, FILE_NAME)
-            if (logFile.exists() && logFile.length() > 0) {
-                logFile.readText()
-            } else {
-                memoryLogs.joinToString("\n")
+        flushDiskWrites()
+        return synchronized(fileLock) {
+            try {
+                val logFile = File(context.cacheDir, FILE_NAME)
+                if (logFile.exists() && logFile.length() > 0) {
+                    logFile.readText()
+                } else {
+                    memoryLogs.joinToString("\n")
+                }
+            } catch (e: Exception) {
+                "Error reading log file: ${e.message}\n" + memoryLogs.joinToString("\n")
             }
-        } catch (e: Exception) {
-            "Error reading log file: ${e.message}\n" + memoryLogs.joinToString("\n")
         }
     }
 
@@ -115,11 +142,14 @@ object FileLogger {
     }
 
     fun exportLog(context: Context) {
+        flushDiskWrites()
         try {
             val logFile = File(context.cacheDir, FILE_NAME)
-            if (!logFile.exists() || logFile.length() == 0L) {
-                // If empty or doesn't exist, dump in-memory logs to file
-                logFile.writeText(memoryLogs.joinToString("\n") + "\n")
+            synchronized(fileLock) {
+                if (!logFile.exists() || logFile.length() == 0L) {
+                    // If empty or doesn't exist, dump in-memory logs to file
+                    logFile.writeText(memoryLogs.joinToString("\n") + "\n")
+                }
             }
 
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", logFile)
@@ -138,15 +168,18 @@ object FileLogger {
     }
 
     fun clearLog(context: Context) {
-        try {
-            memoryLogs.clear()
-            val logFile = File(context.cacheDir, FILE_NAME)
-            if (logFile.exists()) {
-                logFile.delete()
+        flushDiskWrites()
+        synchronized(fileLock) {
+            try {
+                memoryLogs.clear()
+                val logFile = File(context.cacheDir, FILE_NAME)
+                if (logFile.exists()) {
+                    logFile.delete()
+                }
+            } catch (e: Exception) {
+                // Ignore
             }
-            log(context, "Logs cleared by user.")
-        } catch (e: Exception) {
-            // Ignore
         }
+        log(context, "Logs cleared by user.")
     }
 }

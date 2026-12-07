@@ -42,83 +42,90 @@ class SmsReceiver : BroadcastReceiver() {
             val body = sms.displayMessageBody ?: sms.messageBody ?: continue
             senderToMessage.getOrPut(sender) { StringBuilder() }.append(body)
         }
+        if (senderToMessage.isEmpty()) return
 
-        val scope = CoroutineScope(Dispatchers.IO)
+        // Acquire Partial WakeLock and hand off all extraction/DB/network work off the Main Thread immediately
+        // so Android's 10-second BroadcastReceiver timeout never triggers.
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        val wakeLock = powerManager?.newWakeLock(
+            android.os.PowerManager.PARTIAL_WAKE_LOCK,
+            "OtpSync:SmsReceiver"
+        )?.apply {
+            setReferenceCounted(false)
+            acquire(15_000L)
+        }
 
-        for ((sender, bodyBuilder) in senderToMessage) {
-            val fullText = bodyBuilder.toString()
-            val safeSender = FileLogger.maskSender(sender)
-            FileLogger.log(context, "[SMS_RECEIVED] Sender: $safeSender, Length: ${fullText.length}")
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext ?: context
+        val scope = CoroutineScope(Dispatchers.Default)
 
-            val extractedOtp = try {
-                OtpExtractor.extractOtp(
-                    context = context,
-                    subject = sender,
-                    bodyText = fullText,
-                    bodyHtml = null,
-                    receivedTimeMs = System.currentTimeMillis()
-                )
-            } catch (t: Throwable) {
-                FileLogger.logError(context, "[SMS_ERROR] Error extracting OTP from SMS: ${t.message}", t)
-                Log.e("SmsReceiver", "Error extracting OTP from SMS", t)
-                null
-            }
+        scope.launch {
+            try {
+                for ((sender, bodyBuilder) in senderToMessage) {
+                    val fullText = bodyBuilder.toString()
+                    val safeSender = FileLogger.maskSender(sender)
+                    FileLogger.log(appContext, "[SMS_RECEIVED] Sender: $safeSender, Length: ${fullText.length}")
 
-            if (extractedOtp != null) {
-                val otpCode = extractedOtp.code
-                val safeSender = FileLogger.maskSender(sender)
-                FileLogger.log(context, "[SMS_SUCCESS] Extracted OTP (Length: ${otpCode.length}) from $safeSender")
-                Log.d("SmsReceiver", "Found OTP of length ${otpCode.length} from $safeSender")
-
-                val status = com.opensourcebhaiya.otpsync.utils.OtpCache.recordSmsArrival(otpCode, sender)
-                if (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.SAME_SMS_DUPLICATE) {
-                    FileLogger.log(context, "SMS duplicate burst for [hidden] suppressed.")
-                    return
-                }
-                val isDualArrival = (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.SIMULTANEOUS_BURST)
-                if (isDualArrival) {
-                    FileLogger.log(context, "Dual arrival OTP [hidden] already captured. Merging SMS channel into database.")
-                    val allSources = com.opensourcebhaiya.otpsync.utils.OtpCache.getSourcesForCode(otpCode)
-                    val channelText = if (allSources.size > 1) allSources.joinToString(" + ") else "SMS"
-                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Same OTP also arrived on $channelText", android.widget.Toast.LENGTH_SHORT)
-                }
-                val isResentDuplicate = (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.RESENT_SAME_CODE)
-                if (isResentDuplicate) {
-                    FileLogger.log(context, "Re-sent identical SMS OTP [hidden] from ${FileLogger.maskSender(sender)} detected. Re-copying and broadcasting.")
-                    Log.d("SmsReceiver", "Re-sent identical SMS OTP [hidden] from ${FileLogger.maskSender(sender)} detected.")
-                }
-
-                // 1. INSTANT Clipboard Copy (ONLY for fresh OTP or genuine resend, NEVER on simultaneous dual arrival!)
-                if (!isDualArrival && settingsManager.isClipboardCopyEnabled()) {
-                    try {
-                        val clipIntent = Intent(context, com.opensourcebhaiya.otpsync.ui.TransparentClipboardActivity::class.java).apply {
-                            putExtra("EXTRA_OTP_CODE", otpCode)
-                            putExtra("EXTRA_IS_DUPLICATE", isResentDuplicate)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-                        }
-                        context.startActivity(clipIntent)
-                    } catch (e: Exception) {
-                        Log.e("SmsReceiver", "Clipboard failed", e)
+                    val extractedOtp = try {
+                        OtpExtractor.extractOtp(
+                            context = appContext,
+                            subject = sender,
+                            bodyText = fullText,
+                            bodyHtml = null,
+                            receivedTimeMs = System.currentTimeMillis()
+                        )
+                    } catch (t: Throwable) {
+                        FileLogger.logError(appContext, "[SMS_ERROR] Error extracting OTP from SMS: ${t.message}", t)
+                        Log.e("SmsReceiver", "Error extracting OTP from SMS", t)
+                        null
                     }
-                }
 
-                val defaultExpiry = System.currentTimeMillis() + 10 * 60 * 1000L
-                val validExpiry = extractedOtp.expiresAt?.takeIf { it > System.currentTimeMillis() + 30_000L } ?: defaultExpiry
+                    if (extractedOtp == null) {
+                        FileLogger.log(appContext, "[SMS_FAIL] No OTP recognized in SMS from $safeSender (length: ${fullText.length})")
+                        continue
+                    }
 
-                // Acquire Partial WakeLock so CPU never suspends while device is asleep/locked
-                val powerManager = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-                val wakeLock = powerManager?.newWakeLock(
-                    android.os.PowerManager.PARTIAL_WAKE_LOCK,
-                    "OtpSync:SmsReceiver"
-                )?.apply {
-                    setReferenceCounted(false)
-                    acquire(15_000L)
-                }
+                    val otpCode = extractedOtp.code
+                    FileLogger.log(appContext, "[SMS_SUCCESS] Extracted OTP (Length: ${otpCode.length}) from $safeSender")
+                    Log.d("SmsReceiver", "Found OTP of length ${otpCode.length} from $safeSender")
 
-                val pendingResult = goAsync()
-                scope.launch {
+                    val status = com.opensourcebhaiya.otpsync.utils.OtpCache.recordSmsArrival(otpCode, sender)
+                    if (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.SAME_SMS_DUPLICATE) {
+                        FileLogger.log(appContext, "SMS duplicate burst for [hidden] suppressed.")
+                        continue
+                    }
+                    val isDualArrival = (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.SIMULTANEOUS_BURST)
+                    if (isDualArrival) {
+                        FileLogger.log(appContext, "Dual arrival OTP [hidden] already captured. Merging SMS channel into database.")
+                        val allSources = com.opensourcebhaiya.otpsync.utils.OtpCache.getSourcesForCode(otpCode)
+                        val channelText = if (allSources.size > 1) allSources.joinToString(" + ") else "SMS"
+                        com.opensourcebhaiya.otpsync.utils.ToastManager.show(appContext, "Same OTP also arrived on $channelText", android.widget.Toast.LENGTH_SHORT)
+                    }
+                    val isResentDuplicate = (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.RESENT_SAME_CODE)
+                    if (isResentDuplicate) {
+                        FileLogger.log(appContext, "Re-sent identical SMS OTP [hidden] from $safeSender detected. Re-copying and broadcasting.")
+                        Log.d("SmsReceiver", "Re-sent identical SMS OTP [hidden] from $safeSender detected.")
+                    }
+
+                    // 1. INSTANT Clipboard Copy (ONLY for fresh OTP or genuine resend, NEVER on simultaneous dual arrival!)
+                    if (!isDualArrival && settingsManager.isClipboardCopyEnabled()) {
+                        try {
+                            val clipIntent = Intent(appContext, com.opensourcebhaiya.otpsync.ui.TransparentClipboardActivity::class.java).apply {
+                                putExtra("EXTRA_OTP_CODE", otpCode)
+                                putExtra("EXTRA_IS_DUPLICATE", isResentDuplicate)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                            }
+                            appContext.startActivity(clipIntent)
+                        } catch (e: Exception) {
+                            Log.e("SmsReceiver", "Clipboard failed", e)
+                        }
+                    }
+
+                    val defaultExpiry = System.currentTimeMillis() + 10 * 60 * 1000L
+                    val validExpiry = extractedOtp.expiresAt?.takeIf { it > System.currentTimeMillis() + 30_000L } ?: defaultExpiry
+
                     try {
-                        val db = AppDatabase.getDatabase(context)
+                        val db = AppDatabase.getDatabase(appContext)
 
                         // 1. INSTANT Room Database Insertion & Channel Merge (0ms latency, runs FIRST before network)
                         // Fresh OTPs and genuine Re-sends ALWAYS insert a distinct new card in the inbox with current timestamp
@@ -150,7 +157,7 @@ class SmsReceiver : BroadcastReceiver() {
                             }
                         }
 
-                        // 2. INSTANT Firebase Cloud Broadcast (Parallel, non-blocking)
+                        // 2. INSTANT Firebase Cloud Broadcast
                         val firebaseManager = FirebaseManager()
                         val allKeys = settingsManager.getAllLinkedDeviceKeys()
 
@@ -159,7 +166,7 @@ class SmsReceiver : BroadcastReceiver() {
                             sender = sender,
                             activeDeviceKeys = allKeys,
                             expiresAt = extractedOtp.expiresAt ?: (System.currentTimeMillis() + 5 * 60 * 1000L),
-                            isPhoneInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(context),
+                            isPhoneInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(appContext),
                             messageBody = fullText
                         )
 
@@ -188,17 +195,16 @@ class SmsReceiver : BroadcastReceiver() {
                         }
                     } catch (e: Exception) {
                         Log.e("SmsReceiver", "Error saving SMS OTP", e)
-                    } finally {
-                        try {
-                            if (wakeLock?.isHeld == true) {
-                                wakeLock.release()
-                            }
-                        } catch (_: Exception) {}
-                        pendingResult.finish()
+                        FileLogger.logError(appContext, "SmsReceiver", "Error saving SMS OTP", e)
                     }
                 }
-            } else {
-                FileLogger.log(context, "[SMS_FAIL] No OTP recognized in SMS from ${FileLogger.maskSender(sender)} (length: ${fullText.length})")
+            } finally {
+                try {
+                    if (wakeLock?.isHeld == true) {
+                        wakeLock.release()
+                    }
+                } catch (_: Exception) {}
+                pendingResult.finish()
             }
         }
     }

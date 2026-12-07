@@ -83,6 +83,12 @@
   5. Updated `chrome.windows.getLastFocused` to filter `windowTypes: ['normal']` with runtime error checks so DevTools/popup windows never block in-page toasts.
   6. Handled re-sent OTP arrival during mid-dismissal Thanos snap (`isDismissing`), Shadow-DOM `<label>` lookups (`getRootNode()`), nested container `scroll` capture, and UI null guards in `popup.js`.
 
+### 9. [HIGH] Catastrophic Regex Backtracking (ReDoS) & Main-Thread Extraction Hang
+- **Locations**: `OtpExtractor.kt`, `OtpNotificationListenerService.kt`, `SmsReceiver.kt`, `FileLogger.kt`
+- **Vulnerability / Risk**: Nested/overlapping quantifiers in `OtpExtractor.anchorPatterns` (e.g., `[\p{L}\s]{0,35}?\s*`, `\s*\n\s*`, nested prepositions) combined with recompiling 100+ per-keyword `Regex` objects on the Android Main Thread allowed long benign emails/notifications (e.g., 748-char Gmail notices) to stall `NotificationListenerService` for 17–21+ seconds (observed in `otp_debug.log`: 17,380ms single-call freeze) and risk BroadcastReceiver ANRs / denial-of-service on OTP delivery.
+- **Fixed On**: 2026-12-07
+- **Action**: Replaced overlapping quantifiers with disjoint bounded token classes, added instant zero-digit short-circuiting, precompiled all `OtpExtractor` regexes and keyword matchers once, eliminated per-candidate `FileLogger` / `Regex` allocations inside scoring loops, moved `OtpNotificationListenerService` and `SmsReceiver` extraction/DB work off the Main Thread (with `SupervisorJob()` and single `goAsync()`), filtered ongoing/progress notifications (`FLAG_ONGOING_EVENT` / `FLAG_FOREGROUND_SERVICE` / `CATEGORY_PROGRESS`), deduplicated notification text evaluations, and made `FileLogger` disk appends/rotations asynchronous and lock-synchronized.
+
 ---
 
 ## Open Items / Needs User Decision

@@ -17,11 +17,13 @@ import java.util.UUID
 import com.opensourcebhaiya.otpsync.utils.safeBoolean
 
 class OtpNotificationListenerService : NotificationListenerService() {
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val serviceJob = kotlinx.coroutines.SupervisorJob()
+    private val scope = CoroutineScope(Dispatchers.Default + serviceJob)
     private lateinit var settingsManager: SettingsManager
 
     private var connectedListener: com.google.firebase.database.ValueEventListener? = null
     private var smsObserver: android.database.ContentObserver? = null
+    private var loggedMissingReadSms = false
 
     override fun onCreate() {
         super.onCreate()
@@ -67,12 +69,17 @@ class OtpNotificationListenerService : NotificationListenerService() {
     override fun onDestroy() {
         super.onDestroy()
         unregisterSmsObserver()
+        serviceJob.cancel()
         Log.d("OtpNotification", "Notification Listener Service Destroyed")
     }
 
     private fun registerSmsObserver() {
         if (smsObserver != null) return
         if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            if (!loggedMissingReadSms) {
+                loggedMissingReadSms = true
+                com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "[SMS_OBSERVER] READ_SMS not granted; inbox ContentObserver inactive.")
+            }
             return
         }
         try {
@@ -123,12 +130,21 @@ class OtpNotificationListenerService : NotificationListenerService() {
             "com.android.packageinstaller", applicationContext.packageName)
         if (packageName in systemPackages) return
 
-        // Ignore file transfer, screenshot, cloud sync, camera, and media apps that never contain authentic OTPs
+        // Ignore ongoing background service / progress notifications (downloads, media players, persistent status bars)
+        val notification = sbn.notification
+        val isOngoingOrProgress = (notification.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE)) != 0 ||
+            notification.category == Notification.CATEGORY_PROGRESS
+        if (isOngoingOrProgress) return
+
+        // Ignore file transfer, screenshot, cloud sync, camera, dialer, clock, and media apps that never contain authentic OTPs
         if (lowerPkg.contains("blip") || lowerPkg.contains("localsend") || lowerPkg.contains("shareme") ||
             lowerPkg.contains("quickshare") || lowerPkg.contains("nearbyshare") || lowerPkg.contains("airdrop") ||
             lowerPkg.contains("gallery") || lowerPkg.contains("photos") || lowerPkg.contains("screenshot") ||
             lowerPkg.contains("camera") || lowerPkg.contains("recorder") || lowerPkg.contains("youtube") ||
-            lowerPkg.contains("spotify") || lowerPkg.contains("netflix") || lowerPkg.contains("download")) {
+            lowerPkg.contains("spotify") || lowerPkg.contains("netflix") || lowerPkg.contains("download") ||
+            lowerPkg.contains("incallui") || lowerPkg.contains("dialer") || lowerPkg.contains("telecom") ||
+            lowerPkg.contains("clockpackage") || lowerPkg.contains("deskclock") || lowerPkg.contains("bixby") ||
+            lowerPkg.contains("scloud")) {
             return
         }
 
@@ -238,111 +254,144 @@ class OtpNotificationListenerService : NotificationListenerService() {
 
         val fullText = allTextBuilder.toString().trim()
         if (fullText.isBlank() && title.isBlank()) return
-        
-        val isTruecaller = packageName.contains("truecaller")
-        val isSmsApp = !isTruecaller && (packageName.contains("messaging") || packageName.contains("mms") || packageName.contains(".sms") || packageName.contains("telephony") || packageName.contains("message"))
-        com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Notification Received - Pkg: $packageName, TitleLen: ${title.length}, TextLen: ${fullText.length}, MessagingCount: ${messagingTexts.size}, ActionsCount: ${actionTitles.size}")
 
-        var resolvedSender = title.takeIf { it.isNotBlank() }
-            ?: conversationTitle.takeIf { it.isNotBlank() }
-            ?: subText.takeIf { it.isNotBlank() }
-            ?: if (isSmsApp) "SMS" else packageName
+        val isTruecaller = lowerPkg.contains("truecaller")
+        val isSmsApp = !isTruecaller && (lowerPkg.contains("messaging") || lowerPkg.contains("mms") ||
+            lowerPkg.contains("sms") || lowerPkg.contains("telephony") || lowerPkg.contains("message"))
 
-        // 1. Check clean, unpolluted message fields first
-        var extractedOtp: com.opensourcebhaiya.otpsync.data.ExtractionResult? = null
+        // Snapshot immutable strings and offload extraction/DB/network off the Main Thread immediately
+        // so NotificationListenerService never stalls SystemUI or hits ANR.
+        val capturedFullText = fullText
+        val capturedTitle = title
+        val capturedText = text
+        val capturedBigText = bigText
+        val capturedSubText = subText
+        val capturedConversationTitle = conversationTitle
+        val capturedMessagingTexts = messagingTexts.toList()
+        val capturedTextLines = textLinesList.toList()
+        val capturedActionTitles = actionTitles.toList()
+        val nowMs = System.currentTimeMillis()
 
-        // 1a. Check MessagingStyle chat messages (newest message first!) - Handles Google Messages & WhatsApp
-        if (messagingTexts.isNotEmpty()) {
-            for (mText in messagingTexts.asReversed()) {
-                val res = OtpExtractor.extractOtp(this, resolvedSender, mText, null, System.currentTimeMillis())
-                if (res != null) {
-                    extractedOtp = res
-                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in messagingText (length: ${res.code.length})")
-                    break
-                }
-            }
-        }
+        scope.launch {
+            try {
+                com.opensourcebhaiya.otpsync.utils.FileLogger.log(
+                    this@OtpNotificationListenerService,
+                    "Notification Received - Pkg: $packageName, TitleLen: ${capturedTitle.length}, TextLen: ${capturedFullText.length}, MessagingCount: ${capturedMessagingTexts.size}, ActionsCount: ${capturedActionTitles.size}"
+                )
 
-        // 1b. Check bigText & text
-        if (extractedOtp == null && bigText.isNotBlank()) {
-            extractedOtp = OtpExtractor.extractOtp(this, resolvedSender, bigText, null, System.currentTimeMillis())
-            if (extractedOtp != null) {
-                com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in bigText (length: ${extractedOtp.code.length})")
-            }
-        }
-        if (extractedOtp == null && text.isNotBlank() && text != bigText) {
-            extractedOtp = OtpExtractor.extractOtp(this, resolvedSender, text, null, System.currentTimeMillis())
-            if (extractedOtp != null) {
-                com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in text (length: ${extractedOtp.code.length})")
-            }
-        }
+                var resolvedSender = capturedTitle.takeIf { it.isNotBlank() }
+                    ?: capturedConversationTitle.takeIf { it.isNotBlank() }
+                    ?: capturedSubText.takeIf { it.isNotBlank() }
+                    ?: if (isSmsApp) "SMS" else packageName
 
-        // 2. Check individual lines (handles Gmail, Outlook, grouped summaries)
-        if (extractedOtp == null && textLinesList.isNotEmpty()) {
-            for (lineStr in textLinesList.asReversed()) {
-                val res = OtpExtractor.extractOtp(this, resolvedSender, lineStr, null, System.currentTimeMillis())
-                if (res != null) {
-                    extractedOtp = res
-                    val lineSender = extractSenderFromLine(lineStr)
-                    if (!lineSender.isNullOrBlank()) {
-                        resolvedSender = lineSender
+                var extractedOtp: com.opensourcebhaiya.otpsync.data.ExtractionResult? = null
+                val evaluatedTexts = HashSet<String>(8)
+
+                fun tryExtractDistinct(candidateText: String?, logSource: String): com.opensourcebhaiya.otpsync.data.ExtractionResult? {
+                    val trimmed = candidateText?.trim() ?: return null
+                    if (trimmed.isEmpty() || !trimmed.any { it.isDigit() }) return null
+                    if (!evaluatedTexts.add(trimmed)) return null
+                    val res = OtpExtractor.extractOtp(this@OtpNotificationListenerService, resolvedSender, trimmed, null, nowMs)
+                    if (res != null) {
+                        com.opensourcebhaiya.otpsync.utils.FileLogger.log(
+                            this@OtpNotificationListenerService,
+                            "Found OTP in $logSource (length: ${res.code.length})"
+                        )
                     }
-                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in grouped line (length: ${res.code.length}, Resolved Sender: $resolvedSender)")
-                    break
+                    return res
                 }
-            }
-        }
 
-        // 3. Check notification quick-actions (e.g. "Copy 888618", "Copy OTP 888618")
-        if (extractedOtp == null && actionTitles.isNotEmpty()) {
-            for (aTitle in actionTitles) {
-                val res = OtpExtractor.extractOtp(this, resolvedSender, aTitle, null, System.currentTimeMillis())
-                if (res != null) {
-                    extractedOtp = res
-                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Found OTP in action button (length: ${res.code.length})")
-                    break
+                // 1a. Check MessagingStyle chat messages (newest message first!) - Handles Google Messages & WhatsApp
+                if (capturedMessagingTexts.isNotEmpty()) {
+                    for (mText in capturedMessagingTexts.asReversed()) {
+                        val res = tryExtractDistinct(mText, "messagingText")
+                        if (res != null) {
+                            extractedOtp = res
+                            break
+                        }
+                    }
                 }
-            }
-        }
 
-        // 4. Fallback to fullText evaluated as a whole
-        if (extractedOtp == null && fullText.isNotBlank()) {
-            extractedOtp = OtpExtractor.extractOtp(this, resolvedSender, fullText, null, System.currentTimeMillis())
-        }
+                // 1b. Check bigText & text
+                if (extractedOtp == null) {
+                    extractedOtp = tryExtractDistinct(capturedBigText, "bigText")
+                }
+                if (extractedOtp == null) {
+                    extractedOtp = tryExtractDistinct(capturedText, "text")
+                }
 
-        val appName = resolveSourceLabel(packageName)
+                // 2. Check individual lines (handles Gmail, Outlook, grouped summaries)
+                if (extractedOtp == null && capturedTextLines.isNotEmpty()) {
+                    for (lineStr in capturedTextLines.asReversed()) {
+                        val res = tryExtractDistinct(lineStr, "grouped line")
+                        if (res != null) {
+                            extractedOtp = res
+                            val lineSender = extractSenderFromLine(lineStr)
+                            if (!lineSender.isNullOrBlank()) {
+                                resolvedSender = lineSender
+                            }
+                            break
+                        }
+                    }
+                }
 
-        // Resolve clean company sender if title is a generic group counter (e.g. "2 new messages", "3 unread emails")
-        if (isGenericGroupTitle(resolvedSender)) {
-            val betterSender = conversationTitle.takeIf { it.isNotBlank() && !isGenericGroupTitle(it) }
-                ?: subText.takeIf { it.isNotBlank() && !isGenericGroupTitle(it) }
-                ?: appName
-            resolvedSender = betterSender
-        }
+                // 3. Check notification quick-actions (e.g. "Copy 888618", "Copy OTP 888618")
+                if (extractedOtp == null && capturedActionTitles.isNotEmpty()) {
+                    for (aTitle in capturedActionTitles) {
+                        val res = tryExtractDistinct(aTitle, "action button")
+                        if (res != null) {
+                            extractedOtp = res
+                            break
+                        }
+                    }
+                }
 
-        val finalAccountName = when {
-            isTruecaller -> "Truecaller"
-            isSmsApp -> "SMS"
-            packageName.contains("com.google.android.gm") -> {
-                if (subText.isNotBlank() && subText.contains("@")) "$subText (Gmail)" else "Gmail"
-            }
-            subText.isNotBlank() -> "$subText ($appName)"
-            else -> appName
-        }
+                // 4. Fallback to fullText evaluated as a whole (deduplicated against previously checked strings)
+                if (extractedOtp == null && capturedFullText.isNotBlank() && evaluatedTexts.add(capturedFullText) && capturedFullText.any { it.isDigit() }) {
+                    extractedOtp = OtpExtractor.extractOtp(this@OtpNotificationListenerService, resolvedSender, capturedFullText, null, nowMs)
+                }
 
-        if (extractedOtp != null) {
-            val safeResolvedSender = com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(resolvedSender)
-            Log.d("OtpNotification", "Found OTP of length ${extractedOtp.code.length} from $packageName (Sender: $safeResolvedSender)")
-            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "[NOTIF_SUCCESS] Extracted OTP (Length: ${extractedOtp.code.length}) from $packageName (Sender: $safeResolvedSender, Channel: $finalAccountName)")
-            handleExtractedOtp(extractedOtp, resolvedSender, finalAccountName, packageName, fullText)
-        } else {
-            val isRedacted = fullText.contains("Sensitive notification content hidden") || title.contains("Sensitive notification content hidden")
-            if (isRedacted) {
-                com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "REDACTION DETECTED! OS blocked notification content (Android 15+ restricted). Pkg: $packageName")
-            }
-            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "[NOTIF_FAIL] No OTP recognized in notification from $packageName (length: ${fullText.length})")
-            if (isSmsApp) {
-                trySmsInboxFallback(packageName, delayMs = if (isRedacted) 1000 else 500)
+                val appName = resolveSourceLabel(packageName)
+
+                // Resolve clean company sender if title is a generic group counter (e.g. "2 new messages", "3 unread emails")
+                if (isGenericGroupTitle(resolvedSender)) {
+                    val betterSender = capturedConversationTitle.takeIf { it.isNotBlank() && !isGenericGroupTitle(it) }
+                        ?: capturedSubText.takeIf { it.isNotBlank() && !isGenericGroupTitle(it) }
+                        ?: appName
+                    resolvedSender = betterSender
+                }
+
+                val finalAccountName = when {
+                    isTruecaller -> "Truecaller"
+                    isSmsApp -> "SMS"
+                    packageName.contains("com.google.android.gm") -> {
+                        if (capturedSubText.isNotBlank() && capturedSubText.contains("@")) "$capturedSubText (Gmail)" else "Gmail"
+                    }
+                    capturedSubText.isNotBlank() -> "$capturedSubText ($appName)"
+                    else -> appName
+                }
+
+                if (extractedOtp != null) {
+                    val safeResolvedSender = com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(resolvedSender)
+                    Log.d("OtpNotification", "Found OTP of length ${extractedOtp.code.length} from $packageName (Sender: $safeResolvedSender)")
+                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(
+                        this@OtpNotificationListenerService,
+                        "[NOTIF_SUCCESS] Extracted OTP (Length: ${extractedOtp.code.length}) from $packageName (Sender: $safeResolvedSender, Channel: $finalAccountName)"
+                    )
+                    handleExtractedOtp(extractedOtp, resolvedSender, finalAccountName, packageName, capturedFullText)
+                } else {
+                    val isRedacted = capturedFullText.contains("Sensitive notification content hidden") || capturedTitle.contains("Sensitive notification content hidden")
+                    if (isRedacted) {
+                        com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "REDACTION DETECTED! OS blocked notification content (Android 15+ restricted). Pkg: $packageName")
+                    }
+                    com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "[NOTIF_FAIL] No OTP recognized in notification from $packageName (length: ${capturedFullText.length})")
+                    if (isSmsApp) {
+                        trySmsInboxFallback(packageName, delayMs = if (isRedacted) 1000 else 500)
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.e("OtpNotification", "Error processing notification from $packageName", t)
+                com.opensourcebhaiya.otpsync.utils.FileLogger.logError(this@OtpNotificationListenerService, "OtpNotification", "Error processing notification from $packageName", t)
             }
         }
     }
