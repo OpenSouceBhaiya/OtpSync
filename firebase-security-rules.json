@@ -4,9 +4,11 @@
     ".write": false,
     "devices": {
       "$uuid": {
-        ".read": "$uuid.matches(/^[a-zA-Z0-9_-]{10,64}$/)",
-        ".write": "$uuid.matches(/^[a-zA-Z0-9_-]{10,64}$/)",
-        ".validate": "!newData.exists() || newData.hasChild('dateLinked')",
+        ".read": "auth != null && $uuid.matches(/^[a-zA-Z0-9_-]{10,64}$/) && (auth.uid === data.child('extUid').val() || auth.uid === data.child('phoneUid').val())",
+        ".write": "auth != null && $uuid.matches(/^[a-zA-Z0-9_-]{10,64}$/) && ((!data.exists() && newData.child('phoneUid').val() === auth.uid && newData.child('extUid').isString()) || (data.exists() && (auth.uid === data.child('extUid').val() || auth.uid === data.child('phoneUid').val())))",
+        ".validate": "!newData.exists() || newData.hasChildren(['dateLinked', 'extUid', 'phoneUid'])",
+        "extUid": { ".validate": "newData.isString() && newData.val().matches(/^[a-zA-Z0-9_-]{10,128}$/) && (!data.exists() || newData.val() === data.val())" },
+        "phoneUid": { ".validate": "newData.isString() && newData.val().matches(/^[a-zA-Z0-9_-]{10,128}$/) && (!data.exists() || newData.val() === data.val())" },
         "name": { ".validate": "newData.isString() && newData.val().length <= 80" },
         "browser": { ".validate": "newData.isString() && newData.val().length <= 40" },
         "dateLinked": { ".validate": "newData.isString() && newData.val().length <= 64" },
@@ -53,8 +55,8 @@
     },
     "otps": {
       "$uuid": {
-        ".read": "$uuid.matches(/^[a-zA-Z0-9_-]{10,64}$/)",
-        ".write": "$uuid.matches(/^[a-zA-Z0-9_-]{10,64}$/)",
+        ".read": "auth != null && $uuid.matches(/^[a-zA-Z0-9_-]{10,64}$/) && (auth.uid === root.child('devices/' + $uuid + '/extUid').val() || auth.uid === root.child('devices/' + $uuid + '/phoneUid').val())",
+        ".write": "auth != null && $uuid.matches(/^[a-zA-Z0-9_-]{10,64}$/) && (auth.uid === root.child('devices/' + $uuid + '/extUid').val() || auth.uid === root.child('devices/' + $uuid + '/phoneUid').val())",
         ".validate": "!newData.exists() || newData.hasChildren(['iv', 'data'])",
         "iv": { ".validate": "newData.isString() && newData.val().length <= 64" },
         "data": { ".validate": "newData.isString() && newData.val().length <= 1024" },

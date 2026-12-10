@@ -1,4 +1,5 @@
 // background.js — OTP Sync Chrome Extension
+importScripts('firebase_auth.js');
 
 // Top-level state (initialized before listeners to avoid Temporal Dead Zone errors)
 const SERVER_TS = { ".sv": "timestamp" };
@@ -99,7 +100,7 @@ function sendDeviceHeartbeat(uuid, isUserActive = false, forceImmediate = false)
                 if (isUserActive && stateName !== 'locked') {
                     payload.lastActive = SERVER_TS;
                 }
-                fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, {
+                OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
@@ -137,7 +138,7 @@ try {
                 if (isUserActive) {
                     payload.lastActive = SERVER_TS;
                 }
-                fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
+                OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
@@ -196,7 +197,7 @@ chrome.runtime.onInstalled.addListener(() => {
     injectIntoAllTabs();
     chrome.storage.local.get(['linked', 'uuid', 'aesKey'], (data) => {
         if (data && data.linked && data.uuid && data.aesKey && UUID_SAFE_REGEX.test(data.uuid)) {
-            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
+            OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ extVersion: 3 })
@@ -236,8 +237,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         setToolbarIcon(message.state);
         if (message.state === 'active' && currentUuid) {
             // Immediately attempt to fetch the latest state since internet is back
-            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${currentUuid}.json`, { cache: 'no-store' })
-                .then(r => r.json())
+            OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${currentUuid}.json`, { cache: 'no-store' })
+                .then(r => r.ok ? r.json() : null)
                 .then(statusData => {
                     if (statusData && (statusData.syncEnabled === false || statusData.status === 'paused')) {
                         setToolbarIcon('warning');
@@ -248,7 +249,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         chrome.storage.local.get(['uuid', 'aesKey'], (data) => {
             if (data.uuid && data.aesKey && UUID_SAFE_REGEX.test(data.uuid)) {
                 sendDeviceHeartbeat(data.uuid, true, true);
-                fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
+                OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ extVersion: 3 })
@@ -287,7 +288,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         chrome.storage.local.get(['uuid', 'linked'], (data) => {
             if (!data.uuid || !data.linked || !UUID_SAFE_REGEX.test(data.uuid)) return;
             sendDeviceHeartbeat(data.uuid, true, true);
-            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/pcLoginActive.json`, {
+            OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/pcLoginActive.json`, {
                 method: 'PUT',
                 body: JSON.stringify({
                     active: true,
@@ -310,7 +311,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (activeLoginFrames.size === 0) {
             chrome.storage.local.get(['uuid', 'linked'], (data) => {
                 if (!data.uuid || !data.linked || !UUID_SAFE_REGEX.test(data.uuid)) return;
-                fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/pcLoginActive.json`, {
+                OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/pcLoginActive.json`, {
                     method: 'DELETE'
                 }).catch(() => {});
             });
@@ -327,7 +328,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         chrome.storage.local.get(['uuid', 'linked'], (data) => {
             if (!data.uuid || !data.linked || !UUID_SAFE_REGEX.test(data.uuid)) return;
             sendDeviceHeartbeat(data.uuid, true, true);
-            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/otpIntent.json`, {
+            OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/otpIntent.json`, {
                 method: 'PUT',
                 body: JSON.stringify({
                     active: true,
@@ -353,8 +354,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     } else if (!isFromTab && message.action === "sse_device") {
         chrome.storage.local.get(['uuid'], (data) => {
             if (data.uuid) {
-                fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, { cache: 'no-store' })
-                    .then(r => r.json())
+                OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, { cache: 'no-store' })
+                    .then(r => r.ok ? r.json() : null)
                     .then(statusData => {
                         if (statusData) {
                             const isError = statusData.status === 'error_no_accounts';
@@ -374,7 +375,7 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
         if (!data.uuid) return;
         const hasWindowFocus = (windowId !== chrome.windows.WINDOW_ID_NONE);
         if (!hasWindowFocus) {
-            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
+            OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ isFocused: false })
@@ -384,7 +385,7 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
                 if (chrome.idle && typeof chrome.idle.queryState === 'function') {
                     chrome.idle.queryState(120, (state) => {
                         const isSystemActive = (state === 'active');
-                        fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
+                        OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
                             method: 'PATCH',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
@@ -402,7 +403,7 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
                 }
             } catch (_) {}
 
-            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
+            OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ isFocused: true, lastSeen: SERVER_TS })
@@ -419,7 +420,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
         if (activeLoginFrames.size === 0) {
             chrome.storage.local.get(['uuid'], (data) => {
                 if (data.uuid) {
-                    fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/pcLoginActive.json`, {
+                    OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/pcLoginActive.json`, {
                         method: 'DELETE'
                     }).catch(() => {});
                 }
@@ -592,17 +593,21 @@ async function startListening(uuid, aesKeyBase64, force = false) {
         }
 
         try {
-            const statusRes = await fetch(`${dbBaseUrl}/devices/${uuid}.json`, { cache: 'no-store' });
+            const statusRes = await OtpSyncAuth.authFetch(`${dbBaseUrl}/devices/${uuid}.json`, { cache: 'no-store' });
+            const isPermissionDenied = statusRes.status === 401 || statusRes.status === 403;
+            const statusData = statusRes.ok ? await statusRes.json() : null;
 
-            const statusData = await statusRes.json();
-
-            if (!statusData || !statusData.dateLinked || statusData.status === 'terminated') {
+            if (isPermissionDenied || (statusRes.ok && (!statusData || !statusData.dateLinked || statusData.status === 'terminated'))) {
                 isListening = false;
                 pollGeneration++;
                 if (pollTimerId) { clearTimeout(pollTimerId); pollTimerId = null; }
-                const { appLanguage } = await chrome.storage.local.get(['appLanguage']).catch(() => ({}));
+                const { appLanguage, fbAuth } = await chrome.storage.local.get(['appLanguage', 'fbAuth']).catch(() => ({}));
                 await chrome.storage.local.clear().catch(() => {});
-                await chrome.storage.local.set({ terminated: true, ...(appLanguage ? { appLanguage } : {}) }).catch(() => {});
+                await chrome.storage.local.set({
+                    terminated: true,
+                    ...(appLanguage ? { appLanguage } : {}),
+                    ...(fbAuth ? { fbAuth } : {})
+                }).catch(() => {});
                 chrome.offscreen.hasDocument().then(async has => {
                     if (has) {
                         await chrome.runtime.sendMessage({ target: 'offscreen', type: 'suppress-unload-inactive' }).catch(() => {});
@@ -611,6 +616,13 @@ async function startListening(uuid, aesKeyBase64, force = false) {
                 }).catch(() => {});
                 setToolbarIcon('none');
                 chrome.runtime.sendMessage({ action: "device_terminated" }).catch(() => {});
+                return;
+            }
+            if (!statusRes.ok || !statusData) {
+                bgFetchFailures++;
+                if (isListening && myGeneration === pollGeneration) {
+                    pollTimerId = setTimeout(pollLoop, 30000);
+                }
                 return;
             }
 
@@ -634,7 +646,7 @@ async function startListening(uuid, aesKeyBase64, force = false) {
 
             if (statusData.app_error) {
                 reportGlobalError("Phone Error: " + statusData.app_error);
-                fetch(`${dbBaseUrl}/devices/${uuid}/app_error.json`, { method: 'DELETE' }).catch(() => {});
+                OtpSyncAuth.authFetch(`${dbBaseUrl}/devices/${uuid}/app_error.json`, { method: 'DELETE' }).catch(() => {});
             }
 
             bgFetchFailures = 0; // reset on success
@@ -676,7 +688,8 @@ async function fetchOtpImmediately(uuid, aesKeyBase64, providedCryptoKey = null)
 
         const dbBaseUrl = `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app`;
         const otpsUrl = `${dbBaseUrl}/otps/${uuid}.json`;
-        const otpRes = await fetch(otpsUrl, { cache: 'no-store' });
+        const otpRes = await OtpSyncAuth.authFetch(otpsUrl, { cache: 'no-store' });
+        if (!otpRes.ok) return;
         const otpData = await otpRes.json();
 
         if (otpData && otpData.iv && otpData.data) {
@@ -690,7 +703,7 @@ async function fetchOtpImmediately(uuid, aesKeyBase64, providedCryptoKey = null)
 
             await handleEncryptedOtp(otpData.iv, otpData.data, cryptoKey);
             // Delete from Firebase AFTER decryption & delivery completes so transient errors don't drop OTPs
-            await fetch(otpsUrl, { method: 'DELETE' }).catch(() => {});
+            await OtpSyncAuth.authFetch(otpsUrl, { method: 'DELETE' }).catch(() => {});
         }
     } catch(e) {
         // silent
@@ -859,7 +872,7 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
                 const dateOpts = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true };
                 let dateStr = new Date().toLocaleString('en-US', dateOpts);
                 dateStr = dateStr.replace(',', ' at');
-                fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/lastOtpCapturedTime.json`, {
+                OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/lastOtpCapturedTime.json`, {
                     method: 'PUT',
                     body: JSON.stringify(dateStr)
                 }).catch(() => {});
@@ -1144,7 +1157,7 @@ try {
                             const tabHost = extractHostSafe(tabUrl);
                             const tabTitle = (tab.title || '').substring(0, 100);
                             sendDeviceHeartbeat(data.uuid, true, true);
-                            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/otpIntent.json`, {
+                            OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/otpIntent.json`, {
                                 method: 'PUT',
                                 body: JSON.stringify({
                                     active: true,

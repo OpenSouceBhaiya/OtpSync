@@ -1,7 +1,9 @@
 let otpSse = null;
 let deviceSse = null;
 let currentUuid = null;
+let currentIdToken = '';
 let heartbeatInterval = null;
+let tokenRefreshInterval = null;
 let otpReconnectTimer = null;
 let deviceReconnectTimer = null;
 let suppressUnloadInactive = false;
@@ -12,15 +14,19 @@ function startHeartbeatLoop(uuid) {
     suppressUnloadInactive = false;
     if (heartbeatInterval) clearInterval(heartbeatInterval);
 
-    const pulse = () => {
-        fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                lastSeen: { ".sv": "timestamp" },
-                status: "active"
-            })
-        }).catch(() => {});
+    const pulse = async () => {
+        try {
+            const session = await OtpSyncAuth.getFirebaseAuthSession().catch(() => null);
+            if (session && session.idToken) currentIdToken = session.idToken;
+            await OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    lastSeen: { ".sv": "timestamp" },
+                    status: "active"
+                })
+            });
+        } catch (_) {}
     };
 
     pulse(); // Immediate first pulse
@@ -29,9 +35,13 @@ function startHeartbeatLoop(uuid) {
 
 // Notify Firebase cleanly via fetch keepalive PATCH (unlike sendBeacon which forces POST and corrupts keys!)
 function notifyUnloadInactive() {
-    if (currentUuid && !suppressUnloadInactive) {
+    if (currentUuid && !suppressUnloadInactive && currentIdToken) {
         try {
-            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${currentUuid}.json`, {
+            const url = OtpSyncAuth.buildAuthedUrl(
+                `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${currentUuid}.json`,
+                currentIdToken
+            );
+            fetch(url, {
                 method: 'PATCH',
                 keepalive: true,
                 headers: { 'Content-Type': 'application/json' },
@@ -71,17 +81,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (otpReconnectTimer) { clearTimeout(otpReconnectTimer); otpReconnectTimer = null; }
         if (deviceReconnectTimer) { clearTimeout(deviceReconnectTimer); deviceReconnectTimer = null; }
 
-        const otpUrl = `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/otps/${uuid}.json`;
-        const deviceUrl = `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`;
+        const otpBaseUrl = `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/otps/${uuid}.json`;
+        const deviceBaseUrl = `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`;
 
-        function setupOtp() {
+        async function setupOtp(forceAuthRefresh = false) {
             if (currentUuid !== uuid) return;
             if (otpReconnectTimer) { clearTimeout(otpReconnectTimer); otpReconnectTimer = null; }
             if (otpSse) {
                 try { otpSse.close(); } catch(_) {}
                 otpSse = null;
             }
-            otpSse = new EventSource(otpUrl);
+            const session = await OtpSyncAuth.getFirebaseAuthSession(forceAuthRefresh).catch(() => null);
+            if (!session || !session.idToken || currentUuid !== uuid) {
+                if (!otpReconnectTimer && currentUuid === uuid) {
+                    otpReconnectTimer = setTimeout(() => setupOtp(true), 5000);
+                }
+                return;
+            }
+            currentIdToken = session.idToken;
+            otpSse = new EventSource(OtpSyncAuth.buildAuthedUrl(otpBaseUrl, session.idToken));
             let otpSseReady = false;
             otpSse.addEventListener('put', (e) => {
                 if (!otpSseReady) {
@@ -109,25 +127,38 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     }
                 } catch (_) {}
             });
+            otpSse.addEventListener('auth_revoked', () => {
+                try { otpSse.close(); } catch (_) {}
+                otpSse = null;
+                if (!otpReconnectTimer) otpReconnectTimer = setTimeout(() => setupOtp(true), 500);
+            });
             otpSse.onerror = () => {
                 if (otpSse && otpSse.readyState === EventSource.CLOSED) {
                     try { otpSse.close(); } catch(_) {}
                     otpSse = null;
                     if (!otpReconnectTimer) {
-                        otpReconnectTimer = setTimeout(setupOtp, 2500);
+                        otpReconnectTimer = setTimeout(() => setupOtp(true), 2500);
                     }
                 }
             };
         }
 
-        function setupDevice() {
+        async function setupDevice(forceAuthRefresh = false) {
             if (currentUuid !== uuid) return;
             if (deviceReconnectTimer) { clearTimeout(deviceReconnectTimer); deviceReconnectTimer = null; }
             if (deviceSse) {
                 try { deviceSse.close(); } catch(_) {}
                 deviceSse = null;
             }
-            deviceSse = new EventSource(deviceUrl);
+            const session = await OtpSyncAuth.getFirebaseAuthSession(forceAuthRefresh).catch(() => null);
+            if (!session || !session.idToken || currentUuid !== uuid) {
+                if (!deviceReconnectTimer && currentUuid === uuid) {
+                    deviceReconnectTimer = setTimeout(() => setupDevice(true), 5000);
+                }
+                return;
+            }
+            currentIdToken = session.idToken;
+            deviceSse = new EventSource(OtpSyncAuth.buildAuthedUrl(deviceBaseUrl, session.idToken));
             let deviceSseReady = false;
             const handleDeviceSseEvent = (rawData) => {
                 if (!rawData) return;
@@ -136,7 +167,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     const parsed = JSON.parse(rawData);
                     const payload = parsed ? parsed.data : undefined;
                     if (parsed && (parsed.livePeep || (payload && payload.livePeep))) {
-                        fetch(deviceUrl, {
+                        OtpSyncAuth.authFetch(deviceBaseUrl, {
                             method: 'PATCH',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
@@ -170,20 +201,35 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             deviceSse.addEventListener('patch', (e) => {
                 handleDeviceSseEvent(e.data);
             });
+            deviceSse.addEventListener('auth_revoked', () => {
+                try { deviceSse.close(); } catch (_) {}
+                deviceSse = null;
+                if (!deviceReconnectTimer) deviceReconnectTimer = setTimeout(() => setupDevice(true), 500);
+            });
             deviceSse.onerror = () => {
                 if (deviceSse && deviceSse.readyState === EventSource.CLOSED) {
                     try { deviceSse.close(); } catch(_) {}
                     deviceSse = null;
                     if (!deviceReconnectTimer) {
-                        deviceReconnectTimer = setTimeout(setupDevice, 2500);
+                        deviceReconnectTimer = setTimeout(() => setupDevice(true), 2500);
                     }
                 }
             };
         }
 
-        setupOtp();
-        setupDevice();
+        setupOtp(false);
+        setupDevice(false);
         startHeartbeatLoop(uuid);
+        if (tokenRefreshInterval) clearInterval(tokenRefreshInterval);
+        tokenRefreshInterval = setInterval(async () => {
+            if (currentUuid !== uuid) return;
+            const session = await OtpSyncAuth.getFirebaseAuthSession(true).catch(() => null);
+            if (session && session.idToken) {
+                currentIdToken = session.idToken;
+                setupOtp(false);
+                setupDevice(false);
+            }
+        }, 45 * 60 * 1000);
 
         sendResponse({ success: true });
         return true;

@@ -335,16 +335,20 @@ fun AppNavigation(
                                 val pcName = (uri.getQueryParameter("name")?.trim()?.ifBlank { "PC" } ?: "PC").take(60)
                                 val browser = (uri.getQueryParameter("browser")?.trim()?.ifBlank { "Browser" } ?: "Browser").take(40)
                                 val keyBase64 = uri.getQueryParameter("key")?.trim() ?: ""
+                                val extUid = uri.getQueryParameter("uid")?.trim() ?: ""
 
                                 val uuidValid = Regex("^[a-zA-Z0-9_-]{10,64}$").matches(uuid)
+                                val uidValid = Regex("^[a-zA-Z0-9_-]{10,64}$").matches(extUid)
                                 val decodedKeyLen = try {
                                     android.util.Base64.decode(keyBase64, android.util.Base64.DEFAULT).size
                                 } catch (_: Exception) { -1 }
 
-                                if (uuidValid && decodedKeyLen in listOf(16, 24, 32)) {
+                                if (uuidValid && uidValid && decodedKeyLen in listOf(16, 24, 32)) {
                                     val dateLinked = java.text.SimpleDateFormat("MMM dd 'at' h:mm a", java.util.Locale.getDefault()).format(java.util.Date())
-                                    settingsViewModel.linkDevice(uuid, keyBase64, pcName, browser, dateLinked)
+                                    settingsViewModel.linkDevice(uuid, keyBase64, pcName, browser, dateLinked, extUid)
                                     android.widget.Toast.makeText(context, "✅ PC Linked Successfully!", android.widget.Toast.LENGTH_SHORT).show()
+                                } else if (uuidValid && decodedKeyLen in listOf(16, 24, 32) && extUid.isEmpty()) {
+                                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Please refresh Chrome Extension & scan updated QR code", android.widget.Toast.LENGTH_LONG)
                                 } else {
                                     com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Invalid OTP Sync QR Code", android.widget.Toast.LENGTH_SHORT)
                                 }

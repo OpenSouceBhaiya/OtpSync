@@ -29,8 +29,8 @@ abstract class AppDatabase : RoomDatabase() {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE?.let { return@synchronized it }
 
-                // Initialize SQLCipher libraries
-                net.sqlcipher.database.SQLiteDatabase.loadLibs(appContext)
+                // Initialize 16KB-aligned SQLCipher native library
+                System.loadLibrary("sqlcipher")
 
                 val prefs = try {
                     val masterKey = androidx.security.crypto.MasterKey.Builder(appContext)
@@ -67,7 +67,7 @@ abstract class AppDatabase : RoomDatabase() {
                     prefs.edit().putString("db_passphrase", dbPassphrase).commit()
                 }
 
-                val supportFactory = net.sqlcipher.database.SupportFactory(dbPassphrase.toByteArray(Charsets.UTF_8))
+                val supportFactory = net.zetetic.database.sqlcipher.SupportOpenHelperFactory(dbPassphrase.toByteArray(Charsets.UTF_8))
 
                 val instance = Room.databaseBuilder(
                     appContext,

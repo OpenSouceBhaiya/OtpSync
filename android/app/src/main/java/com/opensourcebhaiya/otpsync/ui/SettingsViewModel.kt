@@ -135,8 +135,11 @@ class SettingsViewModel(
             }
         }
 
-        // Attach single deduplicated real-time listener per linked device
-        refreshLinkedDevices()
+        // Sign in anonymously first so RTDB rules (auth != null) permit device listeners cleanly
+        viewModelScope.launch {
+            firebaseManager.ensureAuthUid()
+            refreshLinkedDevices()
+        }
     }
 
     private fun handleDeviceSnapshot(uuid: String, snapshot: com.google.firebase.database.DataSnapshot) {
@@ -228,7 +231,10 @@ class SettingsViewModel(
                     override fun onDataChange(snapshot: com.google.firebase.database.DataSnapshot) {
                         handleDeviceSnapshot(uuid, snapshot)
                     }
-                    override fun onCancelled(error: com.google.firebase.database.DatabaseError) {}
+                    override fun onCancelled(error: com.google.firebase.database.DatabaseError) {
+                        deviceListeners.remove(uuid)
+                        android.util.Log.w("SettingsViewModel", "Listener cancelled for $uuid: ${error.message}")
+                    }
                 }
                 firebaseManager.devicesRef.child(uuid).addValueEventListener(listener)
                 deviceListeners[uuid] = listener
@@ -241,18 +247,24 @@ class SettingsViewModel(
      * Uses viewModelScope so the Firebase write is guaranteed to complete
      * even when the QR scanner composable navigates away immediately after scanning.
      */
-    fun linkDevice(uuid: String, keyBase64: String, pcName: String, browser: String, dateLinked: String) {
+    fun linkDevice(
+        uuid: String,
+        keyBase64: String,
+        pcName: String,
+        browser: String,
+        dateLinked: String,
+        extUid: String
+    ) {
         // Save key locally FIRST (this is synchronous and safe)
         settingsManager.addLinkedDeviceKey(uuid, keyBase64, pcName, browser, dateLinked)
         refreshLinkedDevices()
 
-        // Write dateLinked to Firebase using viewModelScope — lifecycle-safe, won't be GC'd on navigation
+        // Write dateLinked + pairing UIDs to Firebase using viewModelScope — lifecycle-safe
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 val manualName = settingsManager.getManualUserName()
                 val currentLang = settingsManager.getAppLanguage().code
-                // This writes dateLinked and language to Firebase — the extension reads this
-                firebaseManager.linkDeviceMetadata(uuid, pcName, browser, manualName, currentLang)
+                firebaseManager.linkDeviceMetadata(uuid, pcName, browser, manualName, currentLang, extUid)
                 checkForegroundServiceStatePublic()
                 android.util.Log.d("SettingsViewModel", "linkDevice: Firebase write complete for uuid=$uuid")
             } catch (e: Exception) {
@@ -271,8 +283,9 @@ class SettingsViewModel(
         refreshLinkedDevices()
         checkForegroundServiceStatePublic()
 
-        viewModelScope.launch {
+        viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
             try {
+                firebaseManager.ensureAuthUid()
                 // Mark as terminated in Firebase so the extension knows immediately
                 val updates = mapOf<String, Any>(
                     "status" to "terminated",
@@ -291,8 +304,12 @@ class SettingsViewModel(
     
     fun renameLinkedDevice(uuid: String, newName: String) {
         settingsManager.updateLinkedDeviceName(uuid, newName)
-        // Broadcast custom name to Firebase so extension can save it
-        firebaseManager.devicesRef.child(uuid).child("name").setValue(newName)
+        viewModelScope.launch {
+            try {
+                firebaseManager.ensureAuthUid()
+                firebaseManager.devicesRef.child(uuid).child("name").setValue(newName).await()
+            } catch (_: Exception) {}
+        }
         refreshLinkedDevices()
     }
 

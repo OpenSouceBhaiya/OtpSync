@@ -312,7 +312,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                     chrome.storage.local.get(['uuid'], (res) => {
                         if (res && res.uuid) {
-                            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${res.uuid}.json`, {
+                            OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${res.uuid}.json`, {
                                 method: 'PATCH',
                                 headers: { 'Content-Type': 'application/json' },
                                 body: JSON.stringify({ language: newLang })
@@ -434,17 +434,21 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const data = await chrome.storage.local.get(['uuid']);
                     if (data.uuid) {
                         try {
-                            await fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
+                            await OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
                                 method: 'PATCH',
                                 headers: { 'Content-Type': 'application/json' },
                                 body: JSON.stringify({ status: "terminated", syncEnabled: false })
                             });
                         } catch (e) { console.warn("Failed to notify Firebase of termination:", e); }
                     }
-                    const { appLanguage } = await chrome.storage.local.get(['appLanguage']);
+                    const { appLanguage, fbAuth } = await chrome.storage.local.get(['appLanguage', 'fbAuth']);
                     await chrome.storage.local.clear();
                     // Mark as terminated so next popup open shows Session Ended, not QR
-                    await chrome.storage.local.set({ terminated: true, ...(appLanguage ? { appLanguage } : {}) });
+                    await chrome.storage.local.set({
+                        terminated: true,
+                        ...(appLanguage ? { appLanguage } : {}),
+                        ...(fbAuth ? { fbAuth } : {})
+                    });
                     try {
                         chrome.runtime.sendMessage({ action: "stop_listening" }).catch(() => {});
                     } catch(e) { console.warn("Failed to send stop_listening message:", e); }
@@ -458,9 +462,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (reloginBtn) {
         reloginBtn.addEventListener('click', async () => {
             chrome.runtime.sendMessage({ action: "stop_listening" }).catch(() => {});
-            const { appLanguage } = await chrome.storage.local.get(['appLanguage']);
+            const { appLanguage, fbAuth } = await chrome.storage.local.get(['appLanguage', 'fbAuth']);
             await chrome.storage.local.clear();
-            if (appLanguage) await chrome.storage.local.set({ appLanguage });
+            await chrome.storage.local.set({
+                ...(appLanguage ? { appLanguage } : {}),
+                ...(fbAuth ? { fbAuth } : {})
+            });
             window.location.reload();
         });
     }
@@ -478,7 +485,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     async function checkDeviceStatus(uuid) {
         if (!window.statusLoopActive) return; // stopped
         try {
-            const res = await fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, { cache: 'no-store' });
+            const res = await OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, { cache: 'no-store' });
+            if (res.status === 401 || res.status === 403) {
+                stopStatusLoop();
+                showTerminatedView();
+                return;
+            }
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
             if (!data || !data.dateLinked) {
                 stopStatusLoop();
@@ -634,14 +647,26 @@ document.addEventListener('DOMContentLoaded', async () => {
             await chrome.storage.local.set({ uuid, aesKey, qrExpiresAt, linked: false });
         }
 
+        let extUid = '';
+        try {
+            const authSession = await OtpSyncAuth.getFirebaseAuthSession();
+            extUid = authSession ? authSession.uid : '';
+        } catch (_) {}
+
         async function renderQR(u, k) {
+            if (!extUid) {
+                try {
+                    const authSession = await OtpSyncAuth.getFirebaseAuthSession();
+                    extUid = authSession ? authSession.uid : '';
+                } catch (_) {}
+            }
             // Get real device name (may include model like "HP EliteBook") or custom name
             let pcName = data.userName;
             if (!pcName) {
                 pcName = await getDeviceName();
             }
 
-            const qrData = `https://www.opensourcebhaiya.com/apps/otpsync/connect?uuid=${encodeURIComponent(u)}&name=${encodeURIComponent(pcName)}&browser=Chrome&key=${encodeURIComponent(k)}`;
+            const qrData = `https://www.opensourcebhaiya.com/apps/otpsync/connect?uuid=${encodeURIComponent(u)}&name=${encodeURIComponent(pcName)}&browser=Chrome&key=${encodeURIComponent(k)}&uid=${encodeURIComponent(extUid)}`;
 
             const canvas = document.getElementById('qr-code');
             new QRious({
@@ -706,7 +731,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (isPollInFlight) return;
             isPollInFlight = true;
             try {
-                const response = await fetch(firebaseUrl, { cache: 'no-store' });
+                const response = await OtpSyncAuth.authFetch(firebaseUrl, { cache: 'no-store' });
+                if (!response.ok) return;
                 const data = await response.json();
 
                 if (data && data.dateLinked) {

@@ -14,12 +14,12 @@ if (localPropsFile.exists()) localProps.load(localPropsFile.inputStream())
 
 android {
     namespace = "com.opensourcebhaiya.otpsync"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId  = "com.opensourcebhaiya.otpsync"
         minSdk         = 26    // EncryptedSharedPreferences requires API 26+
-        targetSdk      = 35
+        targetSdk      = 36
         versionCode = 1
         versionName = "1.0.0"
 
@@ -99,13 +99,14 @@ android {
     }
 
     composeOptions {
-        // This must match the Kotlin version declared in the root build.gradle.kts.
-        // Kotlin 1.9.23 → Compose Compiler 1.5.13
-        // See: https://developer.android.com/jetpack/androidx/releases/compose-kotlin
-        kotlinCompilerExtensionVersion = "1.5.13"
+        // Kotlin 1.9.25 -> Compose Compiler 1.5.15
+        kotlinCompilerExtensionVersion = "1.5.15"
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "META-INF/DEPENDENCIES"
@@ -194,23 +195,24 @@ dependencies {
     // ── Firebase ──────────────────────────────────────────────────────────────
     implementation(platform("com.google.firebase:firebase-bom:33.1.2"))
     implementation("com.google.firebase:firebase-database")
+    implementation("com.google.firebase:firebase-auth")
 
 
-    // ── QR Scanner (CameraX + ML Kit) ─────────────────────────────────────────
-    val camerax_version = "1.3.1"
+    // ── QR Scanner (CameraX + ML Kit, 16KB page aligned) ──────────────────────
+    val camerax_version = "1.4.1"
     implementation("androidx.camera:camera-core:${camerax_version}")
     implementation("androidx.camera:camera-camera2:${camerax_version}")
     implementation("androidx.camera:camera-lifecycle:${camerax_version}")
     implementation("androidx.camera:camera-view:${camerax_version}")
-    implementation("com.google.mlkit:barcode-scanning:17.2.0")
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
 
     // ── Local Database (Room) ─────────────────────────────────────────────────────────
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
     kapt("androidx.room:room-compiler:2.6.1")
     
-    // ── SQLCipher (Database Encryption) ───────────────────────────────────────
-    implementation("net.zetetic:android-database-sqlcipher:4.5.4")
+    // ── SQLCipher (Database Encryption, 16KB page aligned) ────────────────────
+    implementation("net.zetetic:sqlcipher-android:4.6.1")
     implementation("androidx.sqlite:sqlite:2.4.0")
 
     // ── Biometric Authentication & Modern Fragment ─────────────────────────

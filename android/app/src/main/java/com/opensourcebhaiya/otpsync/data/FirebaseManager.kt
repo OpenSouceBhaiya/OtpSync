@@ -2,6 +2,7 @@ package com.opensourcebhaiya.otpsync.data
 
 import android.util.Base64
 import android.util.Log
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
@@ -20,6 +21,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,6 +32,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -83,9 +87,16 @@ class FirebaseManager {
             val value = optString(key, fallback)
             return if (value == "null") fallback else value
         }
+        private fun appendAuthQuery(url: String, idToken: String?): String {
+            if (idToken.isNullOrBlank()) return url
+            val sep = if ('?' in url) '&' else '?'
+            return "$url${sep}auth=${URLEncoder.encode(idToken, "UTF-8")}"
+        }
     }
 
     private val database = FirebaseDatabase.getInstance()
+    private val firebaseAuth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
+    private val authMutex = Mutex()
 
     val otpsRef = database.getReference("otps")
     val devicesRef = database.getReference("devices")
@@ -95,6 +106,28 @@ class FirebaseManager {
 
     init {
         ensureServerTimeSync()
+        expiryScope.launch { ensureAuthUid() }
+    }
+
+    suspend fun ensureAuthUid(forceRefreshToken: Boolean = false): Pair<String, String>? {
+        return authMutex.withLock {
+            try {
+                if (firebaseAuth.currentUser == null) {
+                    withTimeoutOrNull(5000) {
+                        firebaseAuth.signInAnonymously().await()
+                    }
+                }
+                val user = firebaseAuth.currentUser ?: return@withLock null
+                val tokenResult = withTimeoutOrNull(4000) {
+                    user.getIdToken(forceRefreshToken).await()
+                }
+                val token = tokenResult?.token
+                if (token.isNullOrBlank()) null else (user.uid to token)
+            } catch (e: Exception) {
+                Log.w("FirebaseManager", "Firebase anonymous sign-in unavailable: ${e.message}")
+                null
+            }
+        }
     }
 
     private fun ensureServerTimeSync() {
@@ -120,6 +153,7 @@ class FirebaseManager {
 
     suspend fun removeDevice(uuid: String) {
         if (!UUID_SAFE_REGEX.matches(uuid)) return
+        ensureAuthUid()
         try {
             activeExpiryJobs.remove(uuid)?.cancel()
             devicesRef.child(uuid).removeValue().await()
@@ -129,8 +163,18 @@ class FirebaseManager {
         }
     }
 
-    suspend fun linkDeviceMetadata(uuid: String, name: String, browser: String, accountName: String? = null, language: String? = "en") {
+    suspend fun linkDeviceMetadata(
+        uuid: String,
+        name: String,
+        browser: String,
+        accountName: String? = null,
+        language: String? = "en",
+        extUid: String
+    ) {
         if (!UUID_SAFE_REGEX.matches(uuid)) return
+        if (!UUID_SAFE_REGEX.matches(extUid)) throw IllegalArgumentException("Invalid extension UID")
+        val (phoneUid, idToken) = ensureAuthUid() ?: throw IllegalStateException("Firebase anonymous sign-in unavailable")
+
         val dateLinked = SimpleDateFormat("MMM dd 'at' h:mm a", Locale.getDefault()).format(Date())
         val safeAccount = accountName?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
         val publicDeviceData = mutableMapOf<String, Any>(
@@ -139,16 +183,40 @@ class FirebaseManager {
             "dateLinked" to dateLinked,
             "status" to "active",
             "syncEnabled" to true,
-            "language" to (language ?: "en").take(10)
+            "language" to (language ?: "en").take(10),
+            "extUid" to extUid,
+            "phoneUid" to phoneUid
         )
         if (safeAccount != null) {
             publicDeviceData["accountName"] = safeAccount
         }
-        devicesRef.child(uuid).setValue(publicDeviceData).await()
+
+        val sdkOk = withTimeoutOrNull(2500) {
+            devicesRef.child(uuid).setValue(publicDeviceData).await()
+            true
+        } ?: false
+
+        if (!sdkOk) {
+            withContext(Dispatchers.IO) {
+                val jsonPayload = JSONObject().apply {
+                    publicDeviceData.forEach { (k, v) -> put(k, v) }
+                }.toString()
+                val req = Request.Builder()
+                    .url(appendAuthQuery("$RTDB_BASE_URL/devices/$uuid.json", idToken))
+                    .put(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("REST device link failed (${resp.code})")
+                    }
+                }
+            }
+        }
     }
 
     suspend fun updateDeviceLanguage(uuid: String, language: String) {
         if (!UUID_SAFE_REGEX.matches(uuid)) return
+        ensureAuthUid()
         try {
             devicesRef.child(uuid).child("language").setValue(language.take(10)).await()
         } catch (e: Exception) {
@@ -157,6 +225,7 @@ class FirebaseManager {
     }
 
     suspend fun updateSyncState(uuids: List<String>, isEnabled: Boolean, status: String = "active") {
+        ensureAuthUid()
         for (uuid in uuids) {
             if (!UUID_SAFE_REGEX.matches(uuid)) continue
             try {
@@ -169,6 +238,7 @@ class FirebaseManager {
     }
 
     suspend fun updateAccountName(uuids: List<String>, accountName: String?) {
+        ensureAuthUid()
         val safeAccount = accountName?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
         for (uuid in uuids) {
             if (!UUID_SAFE_REGEX.matches(uuid)) continue
@@ -197,6 +267,7 @@ class FirebaseManager {
         messageBody: String = ""
     ): List<String> {
         if (activeDeviceKeys.isEmpty()) return emptyList()
+        ensureAuthUid()
 
         val sentDeviceUuids = mutableListOf<String>()
         val brandTokens = OtpTargetRouter.extractBrandTokens(sender, messageBody)
@@ -301,22 +372,30 @@ class FirebaseManager {
     private suspend fun fetchDeviceViaRest(uuid: String, key: String): OtpTargetRouter.DeviceSnapshotData? =
         withContext(Dispatchers.IO) {
             try {
-                val request = Request.Builder()
-                    .url("$RTDB_BASE_URL/devices/$uuid.json")
-                    .header("Cache-Control", "no-cache")
-                    .get()
-                    .build()
+                var (_, idToken) = ensureAuthUid() ?: return@withContext null
+                for (attempt in 0..1) {
+                    val request = Request.Builder()
+                        .url(appendAuthQuery("$RTDB_BASE_URL/devices/$uuid.json", idToken))
+                        .header("Cache-Control", "no-cache")
+                        .get()
+                        .build()
 
-                httpClient.newCall(request).execute().use { response ->
-                    updateOffsetFromHttpDate(response.header("Date"))
-                    if (!response.isSuccessful) return@withContext null
-                    val body = response.body?.string()?.trim() ?: return@withContext null
-                    if (body == "null" || body.isEmpty()) {
-                        return@withContext OtpTargetRouter.DeviceSnapshotData(uuid, key, exists = false)
+                    httpClient.newCall(request).execute().use { response ->
+                        updateOffsetFromHttpDate(response.header("Date"))
+                        if (response.code == 401 && attempt == 0) {
+                            idToken = ensureAuthUid(forceRefreshToken = true)?.second ?: return@withContext null
+                            return@use
+                        }
+                        if (!response.isSuccessful) return@withContext null
+                        val body = response.body?.string()?.trim() ?: return@withContext null
+                        if (body == "null" || body.isEmpty()) {
+                            return@withContext OtpTargetRouter.DeviceSnapshotData(uuid, key, exists = false)
+                        }
+                        val json = JSONObject(body)
+                        return@withContext parseJsonSnapshot(uuid, key, json)
                     }
-                    val json = JSONObject(body)
-                    return@withContext parseJsonSnapshot(uuid, key, json)
                 }
+                null
             } catch (e: Exception) {
                 Log.w("FirebaseManager", "REST fast fetch unavailable for $uuid: ${e.message}")
                 null
@@ -327,19 +406,27 @@ class FirebaseManager {
         withContext(Dispatchers.IO) {
             if (!UUID_SAFE_REGEX.matches(uuid)) return@withContext false
             try {
+                var (_, idToken) = ensureAuthUid() ?: return@withContext false
                 val jsonPayload = JSONObject().apply {
                     put("iv", encryptedData["iv"] ?: "")
                     put("data", encryptedData["data"] ?: "")
                 }.toString()
 
-                val request = Request.Builder()
-                    .url("$RTDB_BASE_URL/otps/$uuid.json")
-                    .put(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                    .build()
+                for (attempt in 0..1) {
+                    val request = Request.Builder()
+                        .url(appendAuthQuery("$RTDB_BASE_URL/otps/$uuid.json", idToken))
+                        .put(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
 
-                httpClient.newCall(request).execute().use { response ->
-                    response.isSuccessful
+                    httpClient.newCall(request).execute().use { response ->
+                        if (response.code == 401 && attempt == 0) {
+                            idToken = ensureAuthUid(forceRefreshToken = true)?.second ?: return@withContext false
+                            return@use
+                        }
+                        return@withContext response.isSuccessful
+                    }
                 }
+                false
             } catch (e: Exception) {
                 Log.e("FirebaseManager", "REST OTP push failed for $uuid", e)
                 false
