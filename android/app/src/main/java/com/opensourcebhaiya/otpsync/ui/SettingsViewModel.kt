@@ -93,6 +93,7 @@ class SettingsViewModel(
     val hasSeenOnboarding: StateFlow<Boolean> = _hasSeenOnboarding.asStateFlow()
 
     private val deviceListeners = mutableMapOf<String, com.google.firebase.database.ValueEventListener>()
+    private val pendingLinkWrites = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val cachedLastSeenMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val cachedRemoteStatus = java.util.concurrent.ConcurrentHashMap<String, String>()
 
@@ -226,7 +227,7 @@ class SettingsViewModel(
         
         val uuids = newDevices.map { it.id }
         for (uuid in uuids) {
-            if (!deviceListeners.containsKey(uuid)) {
+            if (!deviceListeners.containsKey(uuid) && !pendingLinkWrites.contains(uuid)) {
                 val listener = object : com.google.firebase.database.ValueEventListener {
                     override fun onDataChange(snapshot: com.google.firebase.database.DataSnapshot) {
                         handleDeviceSnapshot(uuid, snapshot)
@@ -234,6 +235,13 @@ class SettingsViewModel(
                     override fun onCancelled(error: com.google.firebase.database.DatabaseError) {
                         deviceListeners.remove(uuid)
                         android.util.Log.w("SettingsViewModel", "Listener cancelled for $uuid: ${error.message}")
+                        viewModelScope.launch {
+                            kotlinx.coroutines.delay(1500)
+                            if (settingsManager.getLinkedDeviceUuids().contains(uuid) && !deviceListeners.containsKey(uuid)) {
+                                firebaseManager.ensureAuthUid()
+                                refreshLinkedDevices()
+                            }
+                        }
                     }
                 }
                 firebaseManager.devicesRef.child(uuid).addValueEventListener(listener)
@@ -255,20 +263,30 @@ class SettingsViewModel(
         dateLinked: String,
         extUid: String
     ) {
-        // Save key locally FIRST (this is synchronous and safe)
+        // Defer RTDB listener attachment until linkDeviceMetadata writes extUid/phoneUid/lastSeen on Firebase
+        pendingLinkWrites.add(uuid)
+        cachedLastSeenMs[uuid] = FirebaseManager.getServerNow()
+        cachedRemoteStatus[uuid] = "active"
         settingsManager.addLinkedDeviceKey(uuid, keyBase64, pcName, browser, dateLinked)
         refreshLinkedDevices()
 
-        // Write dateLinked + pairing UIDs to Firebase using viewModelScope — lifecycle-safe
+        // Write dateLinked + pairing UIDs + lastSeen to Firebase using viewModelScope — lifecycle-safe
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 val manualName = settingsManager.getManualUserName()
                 val currentLang = settingsManager.getAppLanguage().code
                 firebaseManager.linkDeviceMetadata(uuid, pcName, browser, manualName, currentLang, extUid)
+                cachedLastSeenMs[uuid] = FirebaseManager.getServerNow()
+                cachedRemoteStatus[uuid] = "active"
                 checkForegroundServiceStatePublic()
                 android.util.Log.d("SettingsViewModel", "linkDevice: Firebase write complete for uuid=$uuid")
             } catch (e: Exception) {
                 android.util.Log.e("SettingsViewModel", "linkDevice: Firebase write FAILED for uuid=$uuid", e)
+            } finally {
+                pendingLinkWrites.remove(uuid)
+                viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                    refreshLinkedDevices()
+                }
             }
         }
     }

@@ -15,6 +15,7 @@ const IS_TOP_FRAME = (() => {
 
 // ─── Pinned Toast Engine: Seamlessly pinned across all tabs like a sticky navbar ───
 let currentToastTimer = null;
+let transitionSwapTimer = null;
 let isDismissing = false;
 let suppressStorageDismissUntil = 0;
 
@@ -141,6 +142,10 @@ function playNotificationChime() {
 }
 
 function dismissToast(withAnimation = true) {
+    if (transitionSwapTimer) {
+        clearTimeout(transitionSwapTimer);
+        transitionSwapTimer = null;
+    }
     if (currentToastTimer) {
         clearTimeout(currentToastTimer);
         currentToastTimer = null;
@@ -179,39 +184,25 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
             toast.remove();
             toast = null;
             isDismissing = false;
-        } else if (toast.dataset.otp === otp) {
-            // Exact same OTP arrived again or storage.onChanged raced with show_toast_and_copy:
-            const alreadyFreshShow = toast.dataset.showUntil === String(showUntil);
-            const titleEl = toast.querySelector('.mailsync-toast-title');
-            if (titleEl) titleEl.textContent = toastTitle;
-            const senderEl = toast.querySelector('.mailsync-toast-sender');
-            if (senderEl) senderEl.textContent = toastSender;
-            if (isDuplicate) toast.dataset.duplicate = 'true';
-            toast.dataset.showUntil = showUntil.toString();
-
-            if (shouldSlideIn && !alreadyFreshShow) {
-                toast.classList.remove('show');
-                void toast.offsetWidth;
-                requestAnimationFrame(() => {
-                    requestAnimationFrame(() => {
-                        toast.classList.add('show');
-                    });
-                });
-            } else if (shouldSlideIn && !toast.classList.contains('show')) {
-                requestAnimationFrame(() => {
-                    requestAnimationFrame(() => {
-                        toast.classList.add('show');
-                    });
-                });
-            }
-
+        } else if (toast.dataset.showUntil === String(showUntil) && toast.dataset.otp === otp) {
+            // Exact duplicate delivery event for the already-active toast (e.g. storage.onChanged right after show_toast_and_copy)
+            return;
+        } else if (shouldSlideIn && toast.classList.contains('show')) {
+            // Smoothly slide old toast out before sliding the fresh / re-sent toast in from right-to-left
             if (currentToastTimer) clearTimeout(currentToastTimer);
-            currentToastTimer = setTimeout(() => {
-                dismissToast(true);
-            }, calculatedRemaining);
+            currentToastTimer = null;
+            if (transitionSwapTimer) clearTimeout(transitionSwapTimer);
+            toast.classList.remove('show');
+            toast.classList.add('hide');
+            const oldToast = toast;
+            transitionSwapTimer = setTimeout(() => {
+                transitionSwapTimer = null;
+                if (oldToast.parentNode) oldToast.remove();
+                renderPinnedToast(otp, sender, showUntil, isDuplicate, true);
+            }, 220);
             return;
         } else {
-            // Different OTP arrived: remove old one cleanly
+            // Replace non-visible stale toast cleanly
             if (currentToastTimer) clearTimeout(currentToastTimer);
             currentToastTimer = null;
             toast.remove();

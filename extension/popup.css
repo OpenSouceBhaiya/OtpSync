@@ -129,8 +129,9 @@ h2 { font-size: 17px; font-weight: 600; margin-bottom: 6px; }
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 200px;
-    height: 200px;
+    width: 216px;
+    height: 216px;
+    padding: 0;
     flex-shrink: 0;
     align-self: center;
 }
@@ -139,22 +140,24 @@ h2 { font-size: 17px; font-weight: 600; margin-bottom: 6px; }
     position: absolute;
     top: -4px; left: -4px; right: -4px; bottom: -4px;
     background: linear-gradient(45deg, transparent, var(--accent-glow), transparent);
-    border-radius: 20px;
+    border-radius: 18px;
     z-index: 0;
     animation: pulse 2s infinite;
 }
 
 #qr-code {
     display: block;
-    width: 200px !important;
-    height: 200px !important;
-    max-width: 200px;
-    max-height: 200px;
-    border-radius: 16px;
+    width: 216px !important;
+    height: 216px !important;
+    max-width: 216px;
+    max-height: 216px;
+    border-radius: 14px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
     background: #FFFFFF;
     position: relative;
     z-index: 1;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
 }
 
 .qr-timer {

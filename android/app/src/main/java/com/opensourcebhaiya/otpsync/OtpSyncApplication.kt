@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.util.Log
 import com.opensourcebhaiya.otpsync.utils.FileLogger
+import kotlinx.coroutines.launch
 
 /**
  * Root Application class ensuring unhandled exceptions are captured even if
@@ -12,9 +13,19 @@ import com.opensourcebhaiya.otpsync.utils.FileLogger
  */
 class OtpSyncApplication : Application() {
 
+    val sharedFirebaseManager: com.opensourcebhaiya.otpsync.data.FirebaseManager by lazy {
+        com.opensourcebhaiya.otpsync.data.FirebaseManager()
+    }
+
     override fun onCreate() {
         super.onCreate()
         installRootCrashHandler()
+        // Pre-warm Firebase Auth, RTDB time offset, and HTTP/2 pool asynchronously on app start
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob()).launch {
+            try {
+                sharedFirebaseManager.ensureAuthUid()
+            } catch (_: Throwable) {}
+        }
     }
 
     private fun installRootCrashHandler() {

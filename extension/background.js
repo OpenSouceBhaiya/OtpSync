@@ -214,7 +214,7 @@ chrome.runtime.onStartup.addListener(() => {
             const hasDoc = await chrome.offscreen.hasDocument().catch(() => false);
             startListening(data.uuid, data.aesKey, !hasDoc);
         } else {
-            setToolbarIcon(data && data.terminated ? 'none' : 'error');
+            setToolbarIcon('error', true);
         }
     });
 });
@@ -224,7 +224,7 @@ chrome.storage.local.get(['linked', 'uuid', 'aesKey', 'terminated'], async (data
         const hasDoc = await chrome.offscreen.hasDocument().catch(() => false);
         startListening(data.uuid, data.aesKey, !hasDoc);
     } else {
-        setToolbarIcon(data && data.terminated ? 'none' : 'error');
+        setToolbarIcon('error', true);
     }
 });
 
@@ -234,7 +234,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const isFromTab = Boolean(sender.tab);
 
     if (!isFromTab && message.action === "force_icon") {
-        setToolbarIcon(message.state);
+        setToolbarIcon(message.state || 'error', true);
         if (message.state === 'active' && currentUuid) {
             // Immediately attempt to fetch the latest state since internet is back
             OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${currentUuid}.json`, { cache: 'no-store' })
@@ -261,8 +261,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         isListening = false;
         pollGeneration++;
         if (pollTimerId) { clearTimeout(pollTimerId); pollTimerId = null; }
-        setToolbarIcon('none');
-        if (iconAnimInterval) { clearInterval(iconAnimInterval); iconAnimInterval = null; }
+        setToolbarIcon('error', true);
         // Close offscreen doc when explicitly stopped (preserve last status cleanly)
         chrome.offscreen.hasDocument().then(async has => {
             if (has) {
@@ -430,8 +429,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 // ─── Toolbar Icon with Animated Dot ──────────────────────────────────────────
-async function setToolbarIcon(state) {
-    if (currentIconState === state) return;
+async function setToolbarIcon(state, forceRedraw = false) {
+    if (!forceRedraw && currentIconState === state && (state === 'none' || iconAnimInterval)) return;
     currentIconState = state;
     try {
         const resp = await fetch(chrome.runtime.getURL('icon128.png'));
@@ -452,14 +451,14 @@ async function setToolbarIcon(state) {
             ctx.drawImage(bitmap, 0, 0, size, size);
 
             if (state === 'active') {
-                const dotR = 18;
+                const dotR = 22;
                 const cx = size - dotR - 4;
                 const cy = dotR + 4;
 
                 if (dotVisible) {
                     ctx.beginPath();
                     ctx.arc(cx, cy, dotR + 6, 0, 2 * Math.PI);
-                    ctx.fillStyle = 'rgba(16, 185, 129, 0.3)';
+                    ctx.fillStyle = 'rgba(16, 185, 129, 0.35)';
                     ctx.fill();
                 }
 
@@ -471,11 +470,11 @@ async function setToolbarIcon(state) {
                 ctx.beginPath();
                 ctx.arc(cx, cy, dotR, 0, 2 * Math.PI);
                 ctx.strokeStyle = '#ffffff';
-                ctx.lineWidth = 3;
+                ctx.lineWidth = 4;
                 ctx.stroke();
 
             } else if (state === 'error' || state === 'warning') {
-                const dotR = 18;
+                const dotR = 22;
                 const cx = size - dotR - 4;
                 const cy = dotR + 4;
                 
@@ -485,7 +484,7 @@ async function setToolbarIcon(state) {
                 if (dotVisible) {
                     ctx.beginPath();
                     ctx.arc(cx, cy, dotR + 6, 0, 2 * Math.PI);
-                    ctx.fillStyle = `rgba(${rColor}, 0.3)`;
+                    ctx.fillStyle = `rgba(${rColor}, 0.35)`;
                     ctx.fill();
                 }
 
@@ -497,7 +496,7 @@ async function setToolbarIcon(state) {
                 ctx.beginPath();
                 ctx.arc(cx, cy, dotR, 0, 2 * Math.PI);
                 ctx.strokeStyle = '#ffffff';
-                ctx.lineWidth = 3;
+                ctx.lineWidth = 4;
                 ctx.stroke();
             }
 
@@ -588,7 +587,7 @@ async function startListening(uuid, aesKeyBase64, force = false) {
 
     const pollLoop = async () => {
         if (!isListening || myGeneration !== pollGeneration) {
-            if (!isListening) setToolbarIcon('none');
+            if (!isListening) setToolbarIcon('error', true);
             return;
         }
 
@@ -614,7 +613,7 @@ async function startListening(uuid, aesKeyBase64, force = false) {
                         await chrome.offscreen.closeDocument().catch(() => {});
                     }
                 }).catch(() => {});
-                setToolbarIcon('none');
+                setToolbarIcon('error', true);
                 chrome.runtime.sendMessage({ action: "device_terminated" }).catch(() => {});
                 return;
             }
@@ -825,8 +824,8 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
 
         // Keep otpIntent active across re-sent/multiple OTPs in the same session
 
-        // 1. Copy to clipboard immediately (never blank user's clipboard!)
-        await copyToClipboard(otpCode);
+        // 1. Copy to clipboard immediately in parallel (non-blocking) so toast appears with zero delay!
+        copyToClipboard(otpCode);
 
         // 3. Save pending toast for persistence across page reloads, redirects and tab switches
         // Dynamic duration: 6.5s for 4-digit, 8.5s for 6-digit, 10s for 7+ digits, 7s for re-sent duplicates

@@ -30,7 +30,7 @@ function startHeartbeatLoop(uuid) {
     };
 
     pulse(); // Immediate first pulse
-    heartbeatInterval = setInterval(pulse, 8000); // Ultra-fast 8s server-timestamped heartbeat pulse
+    heartbeatInterval = setInterval(pulse, 5000); // Fast 5s server-timestamped heartbeat pulse
 }
 
 // Notify Firebase cleanly via fetch keepalive PATCH (unlike sendBeacon which forces POST and corrupts keys!)

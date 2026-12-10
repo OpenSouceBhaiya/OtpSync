@@ -11,6 +11,7 @@ import com.opensourcebhaiya.otpsync.data.AppDatabase
 import com.opensourcebhaiya.otpsync.data.OtpEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
@@ -589,10 +590,25 @@ class OtpNotificationListenerService : NotificationListenerService() {
                 }
             } catch (_: Exception) { null }
             try {
-                val db = AppDatabase.getDatabase(this@OtpNotificationListenerService)
+                // Fire Firebase cloud broadcast IMMEDIATELY in parallel with Room/SQLCipher init so PC gets OTP in milliseconds!
+                val firebaseManager = (applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
+                    ?: com.opensourcebhaiya.otpsync.data.FirebaseManager()
+                val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(this@OtpNotificationListenerService)
+                val keys = settingsManager.getAllLinkedDeviceKeys()
+                val broadcastDeferred = async {
+                    if (keys.isEmpty()) emptyList()
+                    else firebaseManager.broadcastOtp(
+                        otpCode = otpCode,
+                        sender = senderName,
+                        activeDeviceKeys = keys,
+                        expiresAt = validExpiry,
+                        isPhoneInteractive = isInteractive,
+                        messageBody = messageBody
+                    )
+                }
 
-                // 2a. INSTANT Room Database Insertion FIRST (0ms latency, runs FIRST before network)
-                // Fresh OTPs and genuine Re-sends ALWAYS insert a distinct new card in the inbox with current timestamp
+                // 2a. Concurrent Room Database Insertion
+                val db = AppDatabase.getDatabase(this@OtpNotificationListenerService)
                 AppDatabase.insertMutex.withLock {
                     val existing = db.otpDao().getOtpByCodeRecent(otpCode, System.currentTimeMillis() - 10 * 60 * 1000L)
                     if (existing == null || isResentDuplicate) {
@@ -627,17 +643,12 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     }
                 }
 
-                // 2b. PARALLEL Firebase Cloud Broadcast (Non-blocking network sync)
-                val firebaseManager = com.opensourcebhaiya.otpsync.data.FirebaseManager()
-                val keys = settingsManager.getAllLinkedDeviceKeys()
-                val sentDeviceUuids = firebaseManager.broadcastOtp(
-                    otpCode = otpCode,
-                    sender = senderName,
-                    activeDeviceKeys = keys,
-                    expiresAt = validExpiry,
-                    isPhoneInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(this@OtpNotificationListenerService),
-                    messageBody = messageBody
-                )
+                val sentDeviceUuids = try {
+                    broadcastDeferred.await()
+                } catch (e: Exception) {
+                    Log.e("OtpNotification", "Firebase broadcast failed", e)
+                    emptyList()
+                }
 
                 if (sentDeviceUuids.isNotEmpty()) {
                     val currentTime = java.text.SimpleDateFormat("MMM dd, hh:mm a", java.util.Locale.getDefault()).format(java.util.Date())

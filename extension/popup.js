@@ -622,6 +622,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         hideAll();
         document.getElementById('terminated-view').classList.remove('hidden');
         chrome.runtime.sendMessage({ action: "stop_listening" }).catch(() => {});
+        chrome.runtime.sendMessage({ action: "force_icon", state: "error" }).catch(() => {});
     }
 
     function hideAll() {
@@ -633,6 +634,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // ─── QR Flow ──────────────────────────────────────────────────────────────
     async function startQRFlow(data) {
+        chrome.runtime.sendMessage({ action: "force_icon", state: "error" }).catch(() => {});
         document.getElementById('unlinked-view').classList.remove('hidden');
 
         let uuid = data.uuid;
@@ -669,15 +671,51 @@ document.addEventListener('DOMContentLoaded', async () => {
             const qrData = `https://www.opensourcebhaiya.com/apps/otpsync/connect?uuid=${encodeURIComponent(u)}&name=${encodeURIComponent(pcName)}&browser=Chrome&key=${encodeURIComponent(k)}&uid=${encodeURIComponent(extUid)}`;
 
             const canvas = document.getElementById('qr-code');
+            const tmpCanvas = document.createElement('canvas');
             new QRious({
-                element: canvas,
+                element: tmpCanvas,
                 value: qrData,
-                size: 200,
+                size: 460,
                 level: 'M',
-                padding: 12,
+                padding: 0,
                 background: '#FFFFFF',
                 foreground: '#000000'
             });
+
+            // Crop out uneven module-rounding margin from QRious so QR fills the white box evenly with a crisp 10px quiet zone
+            const tCtx = tmpCanvas.getContext('2d', { willReadFrequently: true });
+            const w = tmpCanvas.width;
+            const h = tmpCanvas.height;
+            const imgData = tCtx.getImageData(0, 0, w, h).data;
+            let minX = w, minY = h, maxX = -1, maxY = -1;
+            for (let y = 0; y < h; y++) {
+                const rowOff = y * w * 4;
+                for (let x = 0; x < w; x++) {
+                    if (imgData[rowOff + x * 4] < 128) {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+
+            const destSize = 432; // Renders 2x retina crisp inside 216x216 CSS box
+            const quietPad = 20;  // Clean 10px visible quiet zone border on all 4 sides
+            canvas.width = destSize;
+            canvas.height = destSize;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, destSize, destSize);
+            ctx.imageSmoothingEnabled = false;
+            if (maxX >= minX && maxY >= minY) {
+                const cropW = maxX - minX + 1;
+                const cropH = maxY - minY + 1;
+                const targetW = destSize - quietPad * 2;
+                ctx.drawImage(tmpCanvas, minX, minY, cropW, cropH, quietPad, quietPad, targetW, targetW);
+            } else {
+                ctx.drawImage(tmpCanvas, 0, 0, destSize, destSize);
+            }
         }
 
         await renderQR(uuid, aesKey);

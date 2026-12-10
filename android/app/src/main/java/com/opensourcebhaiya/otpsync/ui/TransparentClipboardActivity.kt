@@ -54,34 +54,39 @@ class TransparentClipboardActivity : Activity() {
             return
         }
 
-        // Visible minimalist overlay pill (gives user visual copy confirmation on Android 10-12 & satisfies overlay UX)
+        // Bottom-centered native-style copied pill with smooth fade transition
         val density = resources.displayMetrics.density
         val root = FrameLayout(this).apply {
             setOnClickListener { safeFinish() }
         }
         val pill = TextView(this).apply {
-            text = if (isDuplicate) "✓ Same OTP Copied" else "✓ OTP Copied"
+            text = if (isDuplicate) "✓  Same OTP Re-copied" else "✓  OTP Copied to Clipboard"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            val hPad = (16 * density).toInt()
-            val vPad = (10 * density).toInt()
+            val hPad = (18 * density).toInt()
+            val vPad = (11 * density).toInt()
             setPadding(hPad, vPad, hPad, vPad)
+            alpha = 0f
             background = GradientDrawable().apply {
-                setColor(0xEE181424.toInt())
+                setColor(0xF01C1826.toInt())
                 cornerRadius = 24f * density
-                setStroke((1 * density).toInt(), 0x6600FFA3)
+                setStroke((1 * density).toInt(), 0x66A78BFA)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                elevation = 8f * density
             }
         }
         val params = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            topMargin = (56 * density).toInt()
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            bottomMargin = (76 * density).toInt()
         }
         root.addView(pill, params)
         setContentView(root)
+        pill.animate().alpha(1f).setDuration(150).start()
     }
 
     override fun onResume() {

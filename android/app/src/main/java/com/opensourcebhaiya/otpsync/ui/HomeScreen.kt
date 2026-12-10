@@ -363,24 +363,21 @@ fun HomeScreen(
         }
     }
 
-    Scaffold { innerPadding ->
-        Box(
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF120F17)),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xFF120F17)),
-            contentAlignment = Alignment.TopCenter
+                .fillMaxHeight()
+                .widthIn(max = 680.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .widthIn(max = 680.dp)
-                    .fillMaxWidth()
-                    .padding(innerPadding)
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                item { Spacer(modifier = Modifier.height(16.dp)) }
-
             // Greeting
             item {
                 val fullName = settingsViewModel.getManualUserName() ?: "User"
@@ -621,8 +618,7 @@ fun HomeScreen(
                 OtpListItemFeed(otp = otp, context = context, currentLang = currentLang)
             }
             
-            item { Spacer(modifier = Modifier.height(80.dp)) } // Bottom padding for navbar
-        }
+            item { Spacer(modifier = Modifier.height(16.dp)) } // Bottom padding for navbar
         }
     }
 

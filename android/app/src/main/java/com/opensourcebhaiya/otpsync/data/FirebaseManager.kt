@@ -62,6 +62,7 @@ class FirebaseManager {
 
         private val httpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
+                .connectionPool(okhttp3.ConnectionPool(6, 5, TimeUnit.MINUTES))
                 .connectTimeout(2500, TimeUnit.MILLISECONDS)
                 .readTimeout(2500, TimeUnit.MILLISECONDS)
                 .writeTimeout(2500, TimeUnit.MILLISECONDS)
@@ -98,6 +99,10 @@ class FirebaseManager {
     private val firebaseAuth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
     private val authMutex = Mutex()
 
+    @Volatile private var cachedUid: String? = null
+    @Volatile private var cachedIdToken: String? = null
+    @Volatile private var cachedTokenExpiryMs: Long = 0L
+
     val otpsRef = database.getReference("otps")
     val devicesRef = database.getReference("devices")
 
@@ -110,7 +115,19 @@ class FirebaseManager {
     }
 
     suspend fun ensureAuthUid(forceRefreshToken: Boolean = false): Pair<String, String>? {
+        val now = System.currentTimeMillis()
+        val u = cachedUid
+        val t = cachedIdToken
+        if (!forceRefreshToken && u != null && !t.isNullOrBlank() && now < cachedTokenExpiryMs - 300_000L) {
+            return (u to t)
+        }
         return authMutex.withLock {
+            val nowLocked = System.currentTimeMillis()
+            val uLocked = cachedUid
+            val tLocked = cachedIdToken
+            if (!forceRefreshToken && uLocked != null && !tLocked.isNullOrBlank() && nowLocked < cachedTokenExpiryMs - 300_000L) {
+                return@withLock (uLocked to tLocked)
+            }
             try {
                 if (firebaseAuth.currentUser == null) {
                     withTimeoutOrNull(5000) {
@@ -122,7 +139,13 @@ class FirebaseManager {
                     user.getIdToken(forceRefreshToken).await()
                 }
                 val token = tokenResult?.token
-                if (token.isNullOrBlank()) null else (user.uid to token)
+                if (token.isNullOrBlank()) null else {
+                    cachedUid = user.uid
+                    cachedIdToken = token
+                    cachedTokenExpiryMs = tokenResult.expirationTimestamp.takeIf { it > nowLocked }
+                        ?: (nowLocked + 55 * 60 * 1000L)
+                    (user.uid to token)
+                }
             } catch (e: Exception) {
                 Log.w("FirebaseManager", "Firebase anonymous sign-in unavailable: ${e.message}")
                 null
@@ -177,40 +200,48 @@ class FirebaseManager {
 
         val dateLinked = SimpleDateFormat("MMM dd 'at' h:mm a", Locale.getDefault()).format(Date())
         val safeAccount = accountName?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
-        val publicDeviceData = mutableMapOf<String, Any>(
+        val restDeviceData = mutableMapOf<String, Any>(
             "name" to name.trim().take(60).ifEmpty { "Linked PC" },
             "browser" to browser.trim().take(40).ifEmpty { "Chrome" },
             "dateLinked" to dateLinked,
             "status" to "active",
             "syncEnabled" to true,
+            "lastSeen" to mapOf(".sv" to "timestamp"),
             "language" to (language ?: "en").take(10),
             "extUid" to extUid,
             "phoneUid" to phoneUid
         )
         if (safeAccount != null) {
-            publicDeviceData["accountName"] = safeAccount
+            restDeviceData["accountName"] = safeAccount
         }
 
-        val sdkOk = withTimeoutOrNull(2500) {
-            devicesRef.child(uuid).setValue(publicDeviceData).await()
-            true
-        } ?: false
-
-        if (!sdkOk) {
-            withContext(Dispatchers.IO) {
+        // Fast REST PUT first (~150ms) so RTDB has dateLinked + lastSeen immediately before listeners attach
+        val restOk = withContext(Dispatchers.IO) {
+            try {
                 val jsonPayload = JSONObject().apply {
-                    publicDeviceData.forEach { (k, v) -> put(k, v) }
+                    restDeviceData.forEach { (k, v) ->
+                        if (v is Map<*, *>) {
+                            put(k, JSONObject(v))
+                        } else {
+                            put(k, v)
+                        }
+                    }
                 }.toString()
                 val req = Request.Builder()
                     .url(appendAuthQuery("$RTDB_BASE_URL/devices/$uuid.json", idToken))
                     .put(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("REST device link failed (${resp.code})")
-                    }
-                }
+                httpClient.newCall(req).execute().use { resp -> resp.isSuccessful }
+            } catch (_: Exception) {
+                false
             }
+        }
+
+        if (!restOk) {
+            val sdkData = HashMap<String, Any>(restDeviceData).apply {
+                put("lastSeen", com.google.firebase.database.ServerValue.TIMESTAMP)
+            }
+            devicesRef.child(uuid).setValue(sdkData).await()
         }
     }
 
@@ -294,23 +325,23 @@ class FirebaseManager {
                     val keyBase64 = candidate.keyBase64
                     try {
                         val dispatchTime = getServerNow()
-                        // Non-blocking Live Peep notification
-                        devicesRef.child(uuid).child("lastPeep").setValue(dispatchTime)
-
                         val targetTag = if (targetsToSend.size == 1) uuid else "ALL"
                         val encryptedData = encryptAesGcm(otpCode, sender, dispatchTime, expiresAt, keyBase64, targetTag)
 
-                        val sdkSent = withTimeoutOrNull(2000) {
-                            otpsRef.child(uuid).setValue(encryptedData).await()
-                            true
-                        } ?: false
-
-                        if (!sdkSent) {
-                            val restSent = pushOtpViaRest(uuid, encryptedData)
-                            if (!restSent) {
-                                throw IllegalStateException("Both SDK and REST OTP delivery failed for $uuid")
+                        // Fast path: Direct HTTPS REST PUT (~120-250ms) avoids 2000ms cold-start WebSocket stall
+                        val restSent = pushOtpViaRest(uuid, encryptedData)
+                        if (!restSent) {
+                            val sdkSent = withTimeoutOrNull(2500) {
+                                otpsRef.child(uuid).setValue(encryptedData).await()
+                                true
+                            } ?: false
+                            if (!sdkSent) {
+                                throw IllegalStateException("Both REST and SDK OTP delivery failed for $uuid")
                             }
                         }
+
+                        // Non-blocking Live Peep ping after OTP is already written
+                        devicesRef.child(uuid).child("lastPeep").setValue(dispatchTime)
 
                         synchronized(sentDeviceUuids) {
                             sentDeviceUuids.add(uuid)

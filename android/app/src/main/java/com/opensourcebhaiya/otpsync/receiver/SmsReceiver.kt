@@ -13,6 +13,7 @@ import com.opensourcebhaiya.otpsync.data.SettingsManager
 import com.opensourcebhaiya.otpsync.utils.FileLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
@@ -126,10 +127,28 @@ class SmsReceiver : BroadcastReceiver() {
                     val validExpiry = extractedOtp.expiresAt?.takeIf { it > nowMs + 30_000L } ?: defaultExpiry
 
                     try {
+                        // Broadcast to PC immediately in parallel with local SQLCipher Room write
+                        val firebaseManager = (appContext.applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
+                            ?: FirebaseManager()
+                        val allKeys = settingsManager.getAllLinkedDeviceKeys()
+                        val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(appContext)
+                        val broadcastDeferred = kotlinx.coroutines.coroutineScope {
+                            async {
+                                if (allKeys.isEmpty()) emptyList()
+                                else firebaseManager.broadcastOtp(
+                                    otpCode = otpCode,
+                                    sender = sender,
+                                    activeDeviceKeys = allKeys,
+                                    expiresAt = validExpiry,
+                                    isPhoneInteractive = isInteractive,
+                                    messageBody = fullText
+                                )
+                            }
+                        }
+
                         val db = AppDatabase.getDatabase(appContext)
 
-                        // 1. INSTANT Room Database Insertion & Channel Merge (0ms latency, runs FIRST before network)
-                        // Fresh OTPs and genuine Re-sends ALWAYS insert a distinct new card in the inbox with current timestamp
+                        // Local Room Database Insertion & Channel Merge
                         AppDatabase.insertMutex.withLock {
                             val existing = db.otpDao().getOtpByCodeRecent(otpCode, System.currentTimeMillis() - 10 * 60 * 1000L)
                             if (existing == null || isResentDuplicate) {
@@ -158,18 +177,12 @@ class SmsReceiver : BroadcastReceiver() {
                             }
                         }
 
-                        // 2. INSTANT Firebase Cloud Broadcast
-                        val firebaseManager = FirebaseManager()
-                        val allKeys = settingsManager.getAllLinkedDeviceKeys()
-
-                        val sentDeviceUuids = firebaseManager.broadcastOtp(
-                            otpCode = otpCode,
-                            sender = sender,
-                            activeDeviceKeys = allKeys,
-                            expiresAt = validExpiry,
-                            isPhoneInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(appContext),
-                            messageBody = fullText
-                        )
+                        val sentDeviceUuids = try {
+                            broadcastDeferred.await()
+                        } catch (e: Exception) {
+                            Log.e("SmsReceiver", "Firebase broadcast failed", e)
+                            emptyList()
+                        }
 
                         val sentDeviceNames = if (sentDeviceUuids.isNotEmpty()) {
                             val currentTime = java.text.SimpleDateFormat("MMM dd, hh:mm a", java.util.Locale.getDefault()).format(java.util.Date())
