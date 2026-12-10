@@ -70,9 +70,14 @@ fun DevicesScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = { 
-                    viewModel.renameLinkedDevice(showRenameDialog!!.id, newName)
-                    showRenameDialog = null
+                TextButton(onClick = {
+                    val trimmed = newName.trim().take(60)
+                    if (trimmed.isNotEmpty()) {
+                        viewModel.renameLinkedDevice(showRenameDialog!!.id, trimmed)
+                        showRenameDialog = null
+                    } else {
+                        com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Device name cannot be empty", android.widget.Toast.LENGTH_SHORT)
+                    }
                 }) {
                     Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("save_btn", currentLang), color = Color(0xFF00FFA3))
                 }
@@ -157,7 +162,13 @@ fun DevicesScreen(
                         
                         val localUriHandler = androidx.compose.ui.platform.LocalUriHandler.current
                         Button(
-                            onClick = { localUriHandler.openUri("https://www.opensourcebhaiya.com/apps/otpsync") },
+                            onClick = {
+                                try {
+                                    localUriHandler.openUri("https://www.opensourcebhaiya.com/apps/otpsync")
+                                } catch (_: Exception) {
+                                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Unable to open browser", android.widget.Toast.LENGTH_SHORT)
+                                }
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00FFA3), contentColor = Color.Black),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(56.dp)
@@ -258,10 +269,11 @@ fun DevicesScreen(
 
                     if (isDeleting) {
                         LaunchedEffect(device.id) {
-                            delay(800) // Wait for animation to finish
-                            viewModel.unlinkLinkedDevice(device.id)
+                            delay(450) // Short exit transition before unlink
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                viewModel.unlinkLinkedDevice(device.id)
+                            }
                             deletingDeviceIds = deletingDeviceIds - device.id
-                            // The user just clicked "Unlink"
                             com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Session for '${device.name}' was securely terminated.", android.widget.Toast.LENGTH_SHORT)
                         }
                     }

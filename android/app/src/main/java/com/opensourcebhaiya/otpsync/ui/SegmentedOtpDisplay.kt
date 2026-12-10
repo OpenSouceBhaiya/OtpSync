@@ -29,39 +29,43 @@ fun SegmentedOtpDisplay(
     modifier: Modifier = Modifier,
     onCopy: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val clipboardManager = LocalClipboardManager.current
     
     // Determine layout strategy based on length.
-    val isShortCode = code.length <= 8
+    val isShortCode = code.length in 1..8
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .clickable {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                clipboardManager.setText(AnnotatedString(code))
+                com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(context, "OTP", code)
                 onCopy?.invoke()
             },
         contentAlignment = Alignment.CenterStart
     ) {
         if (isShortCode) {
+            val spacing = 8.dp
+            val boxSize = ((maxWidth - spacing * (code.length - 1).coerceAtLeast(0)) / code.length.coerceAtLeast(1))
+                .coerceIn(34.dp, 48.dp)
+            val fontSize = if (boxSize < 42.dp) 19.sp else 24.sp
             // Segmented spaced boxes layout
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 code.forEach { digit ->
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(boxSize)
                             .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = digit.toString(),
-                            fontSize = 24.sp,
+                            fontSize = fontSize,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

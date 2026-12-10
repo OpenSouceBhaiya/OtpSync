@@ -81,11 +81,29 @@ fun QRScannerScreen(
 
     if (!hasCameraPermission) {
         Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0D0B12)), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                 Text("Camera permission is required to scan QR codes.", color = Color.White)
                 Spacer(modifier = Modifier.height(16.dp))
-                Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                    Text("Grant Permission")
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(onClick = onNavigateBack) {
+                        Text("Back", color = Color.White)
+                    }
+                    Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                        Text("Grant Permission")
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                TextButton(onClick = {
+                    try {
+                        context.startActivity(
+                            android.content.Intent(
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:${context.packageName}")
+                            )
+                        )
+                    } catch (_: Exception) {}
+                }) {
+                    Text("Open App Settings", color = Color(0xFFE2C4FF))
                 }
             }
         }
@@ -93,6 +111,22 @@ fun QRScannerScreen(
     }
 
     var scannedValue by remember { mutableStateOf<String?>(null) }
+    var pendingWebUrl by remember { mutableStateOf<String?>(null) }
+    val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+    val scanner = remember {
+        BarcodeScanning.getClient(
+            BarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .build()
+        )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            try { scanner.close() } catch (_: Exception) {}
+            try { cameraExecutor.shutdown() } catch (_: Exception) {}
+        }
+    }
     
     // Telegram-style floating target animation
     val infiniteTransition = rememberInfiniteTransition()
@@ -113,48 +147,42 @@ fun QRScannerScreen(
                     scaleType = PreviewView.ScaleType.FILL_CENTER
                     implementationMode = PreviewView.ImplementationMode.PERFORMANCE
                 }
-                val cameraExecutor = Executors.newSingleThreadExecutor()
                 val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
 
                 cameraProviderFuture.addListener({
-                    val cameraProvider = cameraProviderFuture.get()
-                    val preview = Preview.Builder().build().also {
-                        it.setSurfaceProvider(previewView.surfaceProvider)
-                    }
+                    try {
+                        val cameraProvider = cameraProviderFuture.get()
+                        val preview = Preview.Builder().build().also {
+                            it.setSurfaceProvider(previewView.surfaceProvider)
+                        }
 
-                    val imageAnalysis = ImageAnalysis.Builder()
-                        .setTargetResolution(Size(1280, 720))
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build()
-                        
-                    val scannerOptions = BarcodeScannerOptions.Builder()
-                        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                        .build()
-                    val scanner = BarcodeScanning.getClient(scannerOptions)
+                        val imageAnalysis = ImageAnalysis.Builder()
+                            .setTargetResolution(Size(1280, 720))
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build()
 
-                    imageAnalysis.setAnalyzer(cameraExecutor) { imageProxy ->
-                        val mediaImage = imageProxy.image
-                        if (mediaImage != null && scannedValue == null) {
-                            val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
-                            scanner.process(image)
-                                .addOnSuccessListener { barcodes ->
-                                    for (barcode in barcodes) {
-                                        barcode.rawValue?.let { value ->
-                                            if (scannedValue == null) {
-                                                scannedValue = value
+                        imageAnalysis.setAnalyzer(cameraExecutor) { imageProxy ->
+                            val mediaImage = imageProxy.image
+                            if (mediaImage != null && scannedValue == null) {
+                                val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+                                scanner.process(image)
+                                    .addOnSuccessListener { barcodes ->
+                                        for (barcode in barcodes) {
+                                            barcode.rawValue?.let { value ->
+                                                if (scannedValue == null) {
+                                                    scannedValue = value
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                .addOnCompleteListener {
-                                    imageProxy.close()
-                                }
-                        } else {
-                            imageProxy.close()
+                                    .addOnCompleteListener {
+                                        imageProxy.close()
+                                    }
+                            } else {
+                                imageProxy.close()
+                            }
                         }
-                    }
 
-                    try {
                         cameraProvider.unbindAll()
                         cameraProvider.bindToLifecycle(
                             lifecycleOwner,
@@ -163,7 +191,7 @@ fun QRScannerScreen(
                             imageAnalysis
                         )
                     } catch (e: Exception) {
-                        e.printStackTrace()
+                        android.util.Log.e("QRScanner", "Camera setup failed", e)
                     }
                 }, ContextCompat.getMainExecutor(ctx))
 
@@ -268,23 +296,52 @@ fun QRScannerScreen(
 
         // Success Animation Overlay
         if (scannedValue != null) {
-            val isMailSync = scannedValue!!.contains("connect?uuid=") && scannedValue!!.contains("&key=")
-            val isWebUrl = android.util.Patterns.WEB_URL.matcher(scannedValue!!).matches()
+            val raw = scannedValue!!
+            val isMailSync = raw.contains("connect?uuid=") && raw.contains("&key=")
+            val parsedWebUri = try { android.net.Uri.parse(raw) } catch (_: Exception) { null }
+            val isWebUrl = !isMailSync && android.util.Patterns.WEB_URL.matcher(raw).matches() &&
+                (parsedWebUri?.scheme?.lowercase() in listOf("http", "https"))
             
-            LaunchedEffect(scannedValue) {
-                delay(1200) // Show animation for 1.2s
+            LaunchedEffect(raw) {
+                delay(1000)
                 if (isMailSync) {
-                    onQrCodeScanned(scannedValue!!)
+                    onQrCodeScanned(raw)
                 } else if (isWebUrl) {
-                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(scannedValue!!))
-                    context.startActivity(intent)
-                    onNavigateBack()
+                    pendingWebUrl = raw
                 } else {
-                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("QR Code", scannedValue!!))
+                    com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(context, "QR Code", raw)
                     com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Text copied to clipboard", android.widget.Toast.LENGTH_SHORT)
                     onNavigateBack()
                 }
+            }
+
+            if (pendingWebUrl != null) {
+                AlertDialog(
+                    onDismissRequest = {
+                        pendingWebUrl = null
+                        onNavigateBack()
+                    },
+                    title = { Text("Open External Link?") },
+                    text = { Text(pendingWebUrl ?: "") },
+                    confirmButton = {
+                        Button(onClick = {
+                            val urlToOpen = pendingWebUrl
+                            pendingWebUrl = null
+                            try {
+                                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(urlToOpen)))
+                            } catch (_: Exception) {
+                                com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Unable to open URL", android.widget.Toast.LENGTH_SHORT)
+                            }
+                            onNavigateBack()
+                        }) { Text("Open") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            pendingWebUrl = null
+                            onNavigateBack()
+                        }) { Text("Cancel") }
+                    }
+                )
             }
             
             Box(

@@ -22,7 +22,7 @@ Unlike traditional cloud-sync applications, OTP Sync operates on a strict **Loca
 
 * **⚡ Lightning Fast Sync:** Beams OTPs from your phone to your PC clipboard the millisecond they arrive.
 * **🔒 Military-Grade Encryption:** Utilizes AES-256-GCM End-to-End Encryption. Only your paired PC has the keys required to decrypt the payload.
-* **🕵️ Zero-Knowledge Architecture:** Firebase is utilized strictly as a transient, real-time relay. Encrypted packets self-destruct within 5 seconds and are completely unreadable by our systems or any third-party.
+* **🕵️ Zero-Knowledge Architecture:** Firebase is utilized strictly as a transient, real-time relay. Encrypted packets auto-expire within 30 seconds (or immediately on pickup) and are completely unreadable by our systems or any third-party.
 * **🌐 19 Languages Supported:** Fully localized across 19 languages (English, Hindi, Spanish, French, German, Portuguese, Russian, Japanese, Chinese, Arabic, Italian, Indonesian, Turkish, Korean, Bengali, Marathi, Telugu, Tamil, Gujarati) with instant language syncing between phone and browser extension.
 * **🧠 Advanced Multilingual OTP Extraction:** High-accuracy natural language code extraction engine supporting multilingual SMS/email templates across 17+ languages with adversarial decoy rejection.
 * **🎨 Seamless UI/UX:** Enjoy Mac-style slide-in notifications on your PC whenever an OTP is securely copied, keeping you in the flow.
@@ -33,12 +33,12 @@ Unlike traditional cloud-sync applications, OTP Sync operates on a strict **Loca
 ## 📥 Installation & Setup
 
 ### 1. Android Application
-1. Download the latest `OTP-Sync-App.apk` from the [Releases page](../../releases).
+1. Download the latest `OTPSync.apk` from the [Releases page](../../releases) (or `Public Launch/In Github Now/`), or install via Google Play.
 2. Install the application on your Android device.
 3. Grant **Notification Access** when prompted to allow the app to detect incoming OTPs.
 
 ### 2. Browser Extension (PC)
-1. Download `OTP-Sync-Extension.zip` from the [Releases page](../../releases) and extract the folder.
+1. Download `OTPSync-Extension.zip` from the [Releases page](../../releases) (or `Public Launch/In Github Now/`) and extract the folder.
 2. Open your chromium-based browser (Chrome, Edge, Brave, etc.) and navigate to `chrome://extensions`.
 3. Enable **Developer Mode** (usually a toggle in the top right).
 4. Click **Load unpacked** and select the folder you just extracted.
@@ -91,5 +91,5 @@ See the [LICENSE](LICENSE) file for the full legal text.
 
 <div align="center">
   <p>Maintained with ❤️ by <strong>OpenSourceBhaiya</strong></p>
-  <a href="https://opensourcebhaiya.com/">Visit our Website</a> | <a href="https://opensourcebhaiya.com/contact">Contact Us</a> | <a href="https://opensourcebhaiya.com/bug-report">Report a Bug</a>
+  <a href="https://opensourcebhaiya.com/">Visit our Website</a> | <a href="https://www.opensourcebhaiya.com/legal/terms-of-service#s9">Privacy Policy &amp; Terms</a> | <a href="https://opensourcebhaiya.com/contact">Contact Us</a> | <a href="https://opensourcebhaiya.com/bug-report">Report a Bug</a>
 </div>

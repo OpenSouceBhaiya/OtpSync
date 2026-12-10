@@ -14,12 +14,12 @@ if (localPropsFile.exists()) localProps.load(localPropsFile.inputStream())
 
 android {
     namespace = "com.opensourcebhaiya.otpsync"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId  = "com.opensourcebhaiya.otpsync"
         minSdk         = 26    // EncryptedSharedPreferences requires API 26+
-        targetSdk      = 34
+        targetSdk      = 35
         versionCode = 1
         versionName = "1.0.0"
 
@@ -64,7 +64,8 @@ android {
     }
 
     buildFeatures {
-        resValues = true
+        compose     = true
+        buildConfig = true   // Lets us access BuildConfig.DEBUG in code
     }
 
     buildTypes {
@@ -95,11 +96,6 @@ android {
 
     kotlinOptions {
         jvmTarget = "1.8"
-    }
-
-    buildFeatures {
-        compose     = true
-        buildConfig = true   // Lets us access BuildConfig.DEBUG in code
     }
 
     composeOptions {

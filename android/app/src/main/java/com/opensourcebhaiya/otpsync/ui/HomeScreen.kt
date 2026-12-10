@@ -65,7 +65,7 @@ fun HomeScreen(
     val context = LocalContext.current
     val isNotificationAccessGranted = androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
     val canDrawOverlays = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) android.provider.Settings.canDrawOverlays(context) else true
-    val isTrulyActive = isSyncEnabled && isNotificationAccessGranted && canDrawOverlays
+    val isTrulyActive = isSyncEnabled && isNotificationAccessGranted
     val historyState by historyViewModel.uiState.collectAsState()
     val allOtps = if (historyState is HistoryUiState.Success) {
         (historyState as HistoryUiState.Success).otps
@@ -146,6 +146,7 @@ fun HomeScreen(
     var latestVersion by remember { mutableStateOf("") }
     
     LaunchedEffect(Unit) {
+        if (com.opensourcebhaiya.otpsync.BuildConfig.FLAVOR == "playstore") return@LaunchedEffect
         // Only check once per session, delay slightly so UI renders first
         kotlinx.coroutines.delay(3000)
         try {
@@ -196,8 +197,12 @@ fun HomeScreen(
                 Button(
                     onClick = {
                         showUpdateDialog = false
-                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(updateApkUrl))
-                        context.startActivity(intent)
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(updateApkUrl))
+                            context.startActivity(intent)
+                        } catch (e: Exception) {
+                            android.util.Log.e("HomeScreen", "Failed to open update URL", e)
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE2C4FF))
                 ) {
@@ -233,7 +238,7 @@ fun HomeScreen(
             if (!canDrawOverlays) add(PermInfo(
                 icon = Icons.Default.Layers,
                 title = "Display Over Other Apps",
-                desc = "Required to auto-copy OTPs to clipboard when your phone is locked or in another app.",
+                desc = "Optional but recommended to auto-copy OTPs silently in the background. Otherwise a tap-to-copy notification is shown.",
                 highlightTarget = "overlay"
             ))
             if (isSmsDeclaredInManifest && !isSmsPermissionValid) add(PermInfo(
@@ -330,7 +335,7 @@ fun HomeScreen(
                     }
                 },
                 confirmButton = {
-                    if (missingPerms.size == 3) {
+                    if (missingPerms.size >= 2) {
                         Button(
                             onClick = {
                                 showPermissionPrompt = false
@@ -612,7 +617,7 @@ fun HomeScreen(
             }
             
             // Render up to 4 recent OTPs
-            items(allOtps.take(4)) { otp ->
+            items(allOtps.take(4), key = { it.id }) { otp ->
                 OtpListItemFeed(otp = otp, context = context, currentLang = currentLang)
             }
             
@@ -713,10 +718,10 @@ fun OtpListItemFeed(otp: OtpEntity, context: Context, currentLang: com.opensourc
     
     // Use actual expiresAt from DB (parsed from message), fallback to 10 min default if missing or invalid
     val expiresAtMs = otp.expiresAt?.takeIf { it > otp.receivedAt + 30_000L } ?: (otp.receivedAt + 10 * 60 * 1000L)
-    var remainingMs by remember { mutableStateOf(expiresAtMs - System.currentTimeMillis()) }
+    var remainingMs by remember(otp.id, expiresAtMs) { mutableStateOf(expiresAtMs - System.currentTimeMillis()) }
     val isExpired = remainingMs <= 0
     
-    LaunchedEffect(otp.id) {
+    LaunchedEffect(otp.id, expiresAtMs) {
         while (remainingMs > 0) {
             delay(1000L)
             remainingMs = expiresAtMs - System.currentTimeMillis()
@@ -821,9 +826,7 @@ fun OtpListItemFeed(otp: OtpEntity, context: Context, currentLang: com.opensourc
 
                 TextButton(
                     onClick = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val clip = ClipData.newPlainText("OTP", otp.code)
-                        clipboard.setPrimaryClip(clip)
+                        com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(context, "OTP", otp.code)
                         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
                             com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "OTP Copied", android.widget.Toast.LENGTH_SHORT)
                         }

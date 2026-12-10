@@ -4,16 +4,62 @@
     ".write": false,
     "devices": {
       "$uuid": {
-        ".read": "$uuid.length >= 10 && $uuid.length <= 64",
-        ".write": "$uuid.length >= 10 && $uuid.length <= 64",
-        ".validate": "!newData.exists() || (newData.hasChild('dateLinked') && (!newData.hasChild('accountName') || newData.child('accountName').val().length <= 60) && (!newData.hasChild('app_error') || newData.child('app_error').val().length <= 250))"
+        ".read": "$uuid.matches(/^[a-zA-Z0-9_-]{10,64}$/)",
+        ".write": "$uuid.matches(/^[a-zA-Z0-9_-]{10,64}$/)",
+        ".validate": "!newData.exists() || newData.hasChild('dateLinked')",
+        "name": { ".validate": "newData.isString() && newData.val().length <= 80" },
+        "browser": { ".validate": "newData.isString() && newData.val().length <= 40" },
+        "dateLinked": { ".validate": "newData.isString() && newData.val().length <= 64" },
+        "status": { ".validate": "newData.isString() && (newData.val() === 'active' || newData.val() === 'inactive' || newData.val() === 'offline' || newData.val() === 'paused' || newData.val() === 'terminated' || newData.val() === 'error_no_accounts')" },
+        "syncEnabled": { ".validate": "newData.isBoolean()" },
+        "language": { ".validate": "newData.isString() && newData.val().length <= 16" },
+        "accountName": { ".validate": "newData.isString() && newData.val().length <= 60" },
+        "app_error": { ".validate": "newData.isString() && newData.val().length <= 250" },
+        "lastSeen": { ".validate": "newData.isNumber()" },
+        "lastActive": { ".validate": "newData.isNumber()" },
+        "isIdle": { ".validate": "newData.isBoolean()" },
+        "systemState": { ".validate": "newData.isString() && newData.val().length <= 24" },
+        "isFocused": { ".validate": "newData.isBoolean()" },
+        "activeDomain": { ".validate": "newData.isString() && newData.val().length <= 128" },
+        "activeTitle": { ".validate": "newData.isString() && newData.val().length <= 120" },
+        "openDomains": {
+          "$idx": { ".validate": "newData.isString() && newData.val().length <= 128" }
+        },
+        "otpIntent": {
+          "active": { ".validate": "newData.isBoolean()" },
+          "host": { ".validate": "newData.isString() && newData.val().length <= 128" },
+          "tabHost": { ".validate": "newData.isString() && newData.val().length <= 128" },
+          "title": { ".validate": "newData.isString() && newData.val().length <= 120" },
+          "tabTitle": { ".validate": "newData.isString() && newData.val().length <= 120" },
+          "source": { ".validate": "newData.isString() && newData.val().length <= 40" },
+          "ts": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
+        },
+        "pcLoginActive": {
+          "active": { ".validate": "newData.isBoolean()" },
+          "host": { ".validate": "newData.isString() && newData.val().length <= 128" },
+          "tabHost": { ".validate": "newData.isString() && newData.val().length <= 128" },
+          "title": { ".validate": "newData.isString() && newData.val().length <= 120" },
+          "tabTitle": { ".validate": "newData.isString() && newData.val().length <= 120" },
+          "ts": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
+        },
+        "livePeep": { ".validate": "newData.isNumber()" },
+        "livePong": { ".validate": "newData.isNumber()" },
+        "lastOtpCapturedTime": { ".validate": "newData.isString() && newData.val().length <= 64" },
+        "extVersion": { ".validate": "newData.isNumber() || (newData.isString() && newData.val().length <= 16)" },
+        "$other": { ".validate": false }
       }
     },
     "otps": {
       "$uuid": {
-        ".read": "$uuid.length >= 10 && $uuid.length <= 64",
-        ".write": "$uuid.length >= 10 && $uuid.length <= 64",
-        ".validate": "!newData.exists() || (newData.hasChildren(['iv', 'data']) && newData.child('iv').isString() && newData.child('iv').val().length <= 64 && newData.child('data').isString() && newData.child('data').val().length <= 1024)"
+        ".read": "$uuid.matches(/^[a-zA-Z0-9_-]{10,64}$/)",
+        ".write": "$uuid.matches(/^[a-zA-Z0-9_-]{10,64}$/)",
+        ".validate": "!newData.exists() || newData.hasChildren(['iv', 'data'])",
+        "iv": { ".validate": "newData.isString() && newData.val().length <= 64" },
+        "data": { ".validate": "newData.isString() && newData.val().length <= 1024" },
+        "timestamp": { ".validate": "newData.isNumber()" },
+        "$other": { ".validate": false }
       }
     },
     "$other": {

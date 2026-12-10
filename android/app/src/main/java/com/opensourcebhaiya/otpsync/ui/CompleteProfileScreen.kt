@@ -105,7 +105,7 @@ fun CompleteProfileScreen(
                 ) {
                     OutlinedTextField(
                         value = fullName,
-                        onValueChange = { fullName = it },
+                        onValueChange = { if (it.length <= 60) fullName = it },
                         label = { Text(AppStrings.get("full_name_label", currentLang)) },
                         placeholder = { Text(AppStrings.get("full_name_placeholder", currentLang)) },
                         leadingIcon = {

@@ -27,7 +27,7 @@ object OtpCache {
             pkg.contains("whatsapp") -> "WhatsApp"
             pkg.contains("telegram") -> "Telegram"
             pkg.contains("com.google.android.gm") || accountName.contains("gmail", ignoreCase = true) -> "Gmail"
-            pkg.contains("messaging") || pkg.contains("mms") || pkg.contains(".sms") || pkg.contains("telephony") -> "SMS"
+            pkg.contains("messaging") || pkg.contains("mms") || (!pkg.contains("securesms") && pkg.contains("sms")) || pkg.contains("telephony") -> "SMS"
             pkg.contains("outlook") -> "Outlook"
             accountName.isNotBlank() && !accountName.equals("SMS", ignoreCase = true) -> accountName
             else -> "SMS"
@@ -102,7 +102,6 @@ object OtpCache {
 
         // 2. Additional source channel arrived with the same OTP (e.g. came on SMS, now arrives on Truecaller or Gmail)
         existing.sources.add(channel)
-        existing.lastTimestamp = now
         return OtpArrivalStatus.SIMULTANEOUS_BURST
     }
 

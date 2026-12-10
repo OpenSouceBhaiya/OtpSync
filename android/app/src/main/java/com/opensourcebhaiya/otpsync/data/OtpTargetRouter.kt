@@ -207,15 +207,27 @@ object OtpTargetRouter {
 
         val words = cleanBody.split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
         val ignore = setOf(
-            "your", "this", "code", "verification", "one", "time", "password", "valid",
-            "minutes", "seconds", "please", "enter", "with", "from", "share", "anyone",
-            "call", "bank", "dear", "customer", "account", "login", "portal", "device",
-            "for", "use", "never", "confidential", "expire", "expires", "sms", "otp"
+            "the", "and", "are", "for", "not", "but", "all", "you", "can", "had",
+            "has", "was", "one", "out", "day", "get", "set", "new", "now", "use",
+            "way", "may", "pay", "log", "app", "web", "via", "top", "key", "url",
+            "com", "net", "org", "gov", "www", "edu", "pin", "otp", "sms", "msg",
+            "your", "this", "that", "have", "from", "with", "will", "they", "been",
+            "code", "verification", "time", "password", "valid", "minute", "minutes",
+            "second", "seconds", "please", "enter", "share", "anyone", "never",
+            "call", "bank", "dear", "customer", "user", "member", "account",
+            "login", "signin", "sign", "portal", "device", "confidential", "expire",
+            "expires", "requested", "request", "authorize", "confirm", "trans",
+            "transfer", "order", "payment", "transaction", "amount", "ref", "number",
+            "sent", "email", "phone", "mobile", "team", "support", "help", "click",
+            "link", "below", "here", "only", "security", "alert", "notice", "info"
         )
         for (w in words) {
-            if (w !in ignore && w.length >= 3) {
+            val mapped = shorthandMap[w]
+            if (mapped != null) {
                 tokens.add(w)
-                shorthandMap[w]?.let { tokens.add(it) }
+                tokens.add(mapped)
+            } else if (w !in ignore && w.length >= 4) {
+                tokens.add(w)
             }
         }
         return tokens
@@ -315,10 +327,11 @@ object OtpTargetRouter {
 
         // MULTI-PATH QUALIFICATION MATRIX:
         // Path A: Explicit OTP trigger (click/submit/Enter/OTP-focus/OTP-screen-visible/Chrome webRequest API)
-        // Path B: Active Auth/Login/Checkout session on PC + recent human interaction or focused Chrome
+        // Path B: Active Auth/Login/Checkout session on PC + recent human interaction (never stale overnight focus)
         // Path C: User is actively typing/clicking in focused Chrome right now on a foreground tab matching OTP brand
+        val hasWarmFocusInteraction = data.isFocused && isWithinWindow(now, data.lastActive, 180_000L)
         val hasRequestedOtp = hasRecentIntent ||
-            (hasRecentLogin && (hasRecentHumanActivity || data.isFocused)) ||
+            (hasRecentLogin && (hasRecentHumanActivity || hasWarmFocusInteraction)) ||
             (hasForegroundMatch && hasHotHumanActivity && data.isFocused)
 
         if (hasRequestedOtp) {
@@ -377,7 +390,23 @@ object OtpTargetRouter {
             return emptyList()
         }
 
-        val primaryTarget = requestingDevices.sortedWith(
+        // Filter by phone-interactive override rules BEFORE selecting top priority so a stale
+        // domain match on one PC does not suppress an explicit intent on a second PC.
+        val eligibleTargets = if (isPhoneInteractive) {
+            requestingDevices.filter { candidate ->
+                val isVeryHotPcInteraction = isWithinWindow(now, candidate.lastActive, VERY_HOT_ACTIVITY_THRESHOLD_MS)
+                val isHotBrandMatch = candidate.hasDomainMatch && isWithinWindow(now, candidate.lastActive, HOT_ACTIVITY_THRESHOLD_MS)
+                candidate.hasRecentIntent || isHotBrandMatch || (candidate.isFocused && candidate.hasRecentLogin && isVeryHotPcInteraction)
+            }
+        } else {
+            requestingDevices
+        }
+
+        if (eligibleTargets.isEmpty()) {
+            return emptyList()
+        }
+
+        val primaryTarget = eligibleTargets.sortedWith(
             compareByDescending<DeviceTargetCandidate> { it.hasDomainMatch }
                 .thenByDescending { it.hasRecentIntent }
                 .thenByDescending { it.hasForegroundMatch }
@@ -385,15 +414,6 @@ object OtpTargetRouter {
                 .thenByDescending { it.score }
                 .thenByDescending { it.lastActive }
         ).first()
-
-        if (isPhoneInteractive) {
-            val isVeryHotPcInteraction = isWithinWindow(now, primaryTarget.lastActive, VERY_HOT_ACTIVITY_THRESHOLD_MS)
-            val isHotBrandMatch = primaryTarget.hasDomainMatch && isWithinWindow(now, primaryTarget.lastActive, HOT_ACTIVITY_THRESHOLD_MS)
-            val allowPcOverride = primaryTarget.hasRecentIntent || isHotBrandMatch || (primaryTarget.isFocused && primaryTarget.hasRecentLogin && isVeryHotPcInteraction)
-            if (!allowPcOverride) {
-                return emptyList()
-            }
-        }
 
         return listOf(primaryTarget)
     }

@@ -16,6 +16,7 @@ const IS_TOP_FRAME = (() => {
 // ─── Pinned Toast Engine: Seamlessly pinned across all tabs like a sticky navbar ───
 let currentToastTimer = null;
 let isDismissing = false;
+let suppressStorageDismissUntil = 0;
 
 function checkAndDisplayPendingToast() {
     if (!IS_TOP_FRAME || document.hidden) return; // Never render on iframes or hidden/background tabs
@@ -45,9 +46,10 @@ if (IS_TOP_FRAME) {
             const pt = changes.pendingToast.newValue;
             if (pt && pt.showUntil && pt.showUntil > Date.now()) {
                 if (document.hidden) return; // Strict: NEVER render on background tabs
-                const isNewToast = !changes.pendingToast.oldValue || changes.pendingToast.oldValue.otp !== pt.otp;
+                const oldPt = changes.pendingToast.oldValue;
+                const isNewToast = !oldPt || oldPt.otp !== pt.otp || oldPt.showUntil !== pt.showUntil;
                 renderPinnedToast(pt.otp, pt.sender, pt.showUntil, Boolean(pt.isDuplicate), isNewToast);
-            } else {
+            } else if (!isDismissing && Date.now() > suppressStorageDismissUntil) {
                 dismissToast(false);
             }
         }
@@ -62,7 +64,14 @@ document.addEventListener('visibilitychange', () => {
         reportUserActivity(true);
     } else {
         // Tab is hidden (user switched away): remove toast from this inactive tab immediately
-        if (IS_TOP_FRAME) dismissToast(false);
+        if (IS_TOP_FRAME && !isDismissing && Date.now() > suppressStorageDismissUntil) dismissToast(false);
+    }
+});
+
+window.addEventListener('pagehide', () => {
+    if (hasSignaledLogin) {
+        hasSignaledLogin = false;
+        safeSendMessage({ action: "pc_login_cleared" });
     }
 });
 
@@ -92,6 +101,7 @@ function playNotificationChime() {
 // ─── Message Listener: Show Toast & Copy & Re-scan ───────────────────────────
 {
     chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+        if (!sender || sender.id !== chrome.runtime.id || !request) return;
         if (request.action === "rescan_auth_state") {
             scheduleAuthAndOtpScan(10);
             sendResponse({ success: true });
@@ -116,7 +126,7 @@ function playNotificationChime() {
                 } catch (e) { }
             }
             
-            playNotificationChime();
+            // Audio chime is played centrally via offscreen.js to avoid staggered double chimes
             renderPinnedToast(request.otp, request.sender, request.showUntil, Boolean(request.isDuplicate), true);
             sendResponse({success: true});
             return true;
@@ -170,7 +180,8 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
             toast = null;
             isDismissing = false;
         } else if (toast.dataset.otp === otp) {
-            // Exact same OTP arrived again while toast is still visible:
+            // Exact same OTP arrived again or storage.onChanged raced with show_toast_and_copy:
+            const alreadyFreshShow = toast.dataset.showUntil === String(showUntil);
             const titleEl = toast.querySelector('.mailsync-toast-title');
             if (titleEl) titleEl.textContent = toastTitle;
             const senderEl = toast.querySelector('.mailsync-toast-sender');
@@ -178,7 +189,15 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
             if (isDuplicate) toast.dataset.duplicate = 'true';
             toast.dataset.showUntil = showUntil.toString();
 
-            if (shouldSlideIn && !toast.classList.contains('show')) {
+            if (shouldSlideIn && !alreadyFreshShow) {
+                toast.classList.remove('show');
+                void toast.offsetWidth;
+                requestAnimationFrame(() => {
+                    requestAnimationFrame(() => {
+                        toast.classList.add('show');
+                    });
+                });
+            } else if (shouldSlideIn && !toast.classList.contains('show')) {
                 requestAnimationFrame(() => {
                     requestAnimationFrame(() => {
                         toast.classList.add('show');
@@ -242,6 +261,7 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
     mount();
 
     toast.addEventListener('click', () => {
+        suppressStorageDismissUntil = Date.now() + 2500;
         if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(otp).catch(() => {});
         }
@@ -478,7 +498,7 @@ function snapThanos(element) {
                 results.push(matched[i]);
             }
             const all = root.querySelectorAll('*');
-            for (let i = 0; i < Math.min(all.length, 400); i++) {
+            for (let i = 0; i < Math.min(all.length, 1500); i++) {
                 if (all[i].shadowRoot) {
                     querySelectorAllDeep(selector, all[i].shadowRoot, results, depth + 1);
                 }
@@ -501,9 +521,19 @@ function snapThanos(element) {
 
     function getInputLabelText(el) {
         try {
+            const rootNode = typeof el.getRootNode === 'function' ? el.getRootNode() : document;
+            const queryRoot = (rootNode && typeof rootNode.querySelector === 'function') ? rootNode : document;
+            const labelledBy = (el.getAttribute('aria-labelledby') || '').trim();
+            if (labelledBy) {
+                const labelText = labelledBy.split(/\s+/).map(id => {
+                    const node = (typeof queryRoot.getElementById === 'function' ? queryRoot.getElementById(id) : queryRoot.querySelector(`#${CSS.escape(id)}`))
+                        || document.getElementById(id);
+                    return node ? (node.textContent || '') : '';
+                }).join(' ').trim();
+                if (labelText) return labelText;
+            }
             if (el.id) {
-                const rootNode = typeof el.getRootNode === 'function' ? el.getRootNode() : document;
-                const lbl = (rootNode && typeof rootNode.querySelector === 'function' ? rootNode : document).querySelector(`label[for="${CSS.escape(el.id)}"]`)
+                const lbl = queryRoot.querySelector(`label[for="${CSS.escape(el.id)}"]`)
                     || document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
                 if (lbl && lbl.textContent) return lbl.textContent;
             }
@@ -518,8 +548,8 @@ function snapThanos(element) {
         const type = (el.type || 'text').toLowerCase();
         if (type !== 'text' && type !== 'tel' && type !== 'number' && type !== 'password') return false;
 
-        const autocomplete = (el.getAttribute('autocomplete') || '').toLowerCase();
-        if (autocomplete === 'one-time-code') return true;
+        const autocompleteTokens = (el.getAttribute('autocomplete') || '').toLowerCase().trim().split(/\s+/);
+        if (autocompleteTokens.includes('one-time-code')) return true;
 
         const id = (el.id || '').toLowerCase();
         const name = (el.name || '').toLowerCase();
@@ -545,8 +575,8 @@ function snapThanos(element) {
         if (!el || el.tagName !== 'INPUT') return false;
         const type = (el.type || 'text').toLowerCase();
         if (type === 'tel' || type === 'email' || type === 'password') return true;
-        const autocomplete = (el.getAttribute('autocomplete') || '').toLowerCase();
-        if (autocomplete === 'tel' || autocomplete === 'email' || autocomplete === 'username' || autocomplete === 'current-password') return true;
+        const autocompleteTokens = (el.getAttribute('autocomplete') || '').toLowerCase().trim().split(/\s+/);
+        if (autocompleteTokens.some(t => t === 'tel' || t === 'email' || t === 'username' || t === 'current-password')) return true;
         const meta = `${el.id || ''} ${el.name || ''} ${el.placeholder || ''} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
         return /\b(phone|mobile|cell|email|user(name)?|login|account|pan|aadhaar|card)\b/i.test(meta);
     }

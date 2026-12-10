@@ -123,12 +123,12 @@ fun OtpInboxScreen(viewModel: OtpHistoryViewModel, settingsViewModel: SettingsVi
     ) { paddingValues ->
         when (uiState) {
             is HistoryUiState.Loading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
             }
             is HistoryUiState.Empty -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) {
                     Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("no_otps_found", currentLang), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -152,7 +152,7 @@ fun OtpInboxScreen(viewModel: OtpHistoryViewModel, settingsViewModel: SettingsVi
                 }
 
                 if (filteredOtps.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) {
                         Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("no_matching_otps", currentLang), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
@@ -200,14 +200,14 @@ fun OtpInboxScreen(viewModel: OtpHistoryViewModel, settingsViewModel: SettingsVi
                                     }
                                 }
                                 if (isExpanded) {
-                                    items(otps) { otp ->
+                                    items(otps, key = { it.id }) { otp ->
                                         InboxOtpCard(otp, viewModel, currentLang)
                                     }
                                 }
                             }
                         } else {
                             item { Spacer(modifier = Modifier.height(8.dp)) }
-                            items(filteredOtps) { otp ->
+                            items(filteredOtps, key = { it.id }) { otp ->
                                 InboxOtpCard(otp, viewModel, currentLang)
                             }
                         }
@@ -226,10 +226,10 @@ fun InboxOtpCard(otp: OtpEntity, viewModel: OtpHistoryViewModel, currentLang: co
     val timeString = timeFormat.format(Date(otp.receivedAt))
 
     val expiresAtMs = otp.expiresAt?.takeIf { it > otp.receivedAt + 30_000L } ?: (otp.receivedAt + 10 * 60 * 1000L)
-    var remainingMs by remember { mutableStateOf(expiresAtMs - System.currentTimeMillis()) }
+    var remainingMs by remember(otp.id, expiresAtMs) { mutableStateOf(expiresAtMs - System.currentTimeMillis()) }
     val isExpired = remainingMs <= 0
     
-    LaunchedEffect(otp.id) {
+    LaunchedEffect(otp.id, expiresAtMs) {
         while (remainingMs > 0) {
             delay(1000L)
             remainingMs = expiresAtMs - System.currentTimeMillis()
@@ -354,24 +354,26 @@ fun InboxOtpCard(otp: OtpEntity, viewModel: OtpHistoryViewModel, currentLang: co
                 Row {
                     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
                     TextButton(onClick = {
-                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        val clip = android.content.ClipData.newPlainText("OTP", otp.code)
-                        clipboard.setPrimaryClip(clip)
-                    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
-                        com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "OTP Copied", android.widget.Toast.LENGTH_SHORT)
-                    }
+                        com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(context, "OTP", otp.code)
+                        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
+                            com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "OTP Copied", android.widget.Toast.LENGTH_SHORT)
+                        }
                         haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                     }) {
                         Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("copy_action", currentLang), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                     IconButton(onClick = {
-                        val sendIntent = Intent().apply {
-                            action = Intent.ACTION_SEND
-                            putExtra(Intent.EXTRA_TEXT, "Here is the ${otp.sender} OTP: ${otp.code}")
-                            type = "text/plain"
+                        try {
+                            val sendIntent = Intent().apply {
+                                action = Intent.ACTION_SEND
+                                putExtra(Intent.EXTRA_TEXT, "Here is the ${otp.sender} OTP: ${otp.code}")
+                                type = "text/plain"
+                            }
+                            val shareIntent = Intent.createChooser(sendIntent, null)
+                            context.startActivity(shareIntent)
+                        } catch (e: Exception) {
+                            android.util.Log.e("OtpInbox", "Failed to share OTP", e)
                         }
-                        val shareIntent = Intent.createChooser(sendIntent, null)
-                        context.startActivity(shareIntent)
                     }) {
                         Icon(Icons.Default.Share, contentDescription = "Share OTP", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }

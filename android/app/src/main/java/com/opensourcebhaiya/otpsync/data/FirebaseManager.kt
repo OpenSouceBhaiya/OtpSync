@@ -50,7 +50,11 @@ class FirebaseManager {
             private set
 
         @Volatile
-        private var offsetListenerRegistered = false
+        private var serverTimeOffsetSynced = false
+
+        private val offsetListenerRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val expiryScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        private val activeExpiryJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
         private val httpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
@@ -63,7 +67,8 @@ class FirebaseManager {
         fun getServerNow(): Long = System.currentTimeMillis() + serverTimeOffsetMs
 
         fun updateOffsetFromHttpDate(dateHeader: String?) {
-            if (dateHeader.isNullOrBlank()) return
+            // Do not overwrite millisecond-accurate .info/serverTimeOffset once synced
+            if (serverTimeOffsetSynced || dateHeader.isNullOrBlank()) return
             try {
                 val rfcFormat = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
                 val serverDate = rfcFormat.parse(dateHeader)
@@ -72,9 +77,14 @@ class FirebaseManager {
                 }
             } catch (_: Exception) {}
         }
+
+        private fun org.json.JSONObject.optNonNullString(key: String, fallback: String = ""): String {
+            if (!has(key) || isNull(key)) return fallback
+            val value = optString(key, fallback)
+            return if (value == "null") fallback else value
+        }
     }
 
-    private val managerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val database = FirebaseDatabase.getInstance()
 
     val otpsRef = database.getReference("otps")
@@ -88,8 +98,7 @@ class FirebaseManager {
     }
 
     private fun ensureServerTimeSync() {
-        if (offsetListenerRegistered) return
-        offsetListenerRegistered = true
+        if (!offsetListenerRegistered.compareAndSet(false, true)) return
         try {
             database.getReference(".info/serverTimeOffset")
                 .addValueEventListener(object : ValueEventListener {
@@ -97,41 +106,51 @@ class FirebaseManager {
                         val offset = snapshot.safeLong(0L)
                         if (snapshot.exists()) {
                             serverTimeOffsetMs = offset
+                            serverTimeOffsetSynced = true
                         }
                     }
 
                     override fun onCancelled(error: DatabaseError) {}
                 })
         } catch (e: Exception) {
-            offsetListenerRegistered = false
+            offsetListenerRegistered.set(false)
             Log.w("FirebaseManager", "Server time offset sync failed: ${e.message}")
         }
     }
 
     suspend fun removeDevice(uuid: String) {
-        devicesRef.child(uuid).removeValue().await()
-        otpsRef.child(uuid).removeValue().await()
+        if (!UUID_SAFE_REGEX.matches(uuid)) return
+        try {
+            activeExpiryJobs.remove(uuid)?.cancel()
+            devicesRef.child(uuid).removeValue().await()
+            otpsRef.child(uuid).removeValue().await()
+        } catch (e: Exception) {
+            Log.e("FirebaseManager", "Failed to remove device $uuid", e)
+        }
     }
 
     suspend fun linkDeviceMetadata(uuid: String, name: String, browser: String, accountName: String? = null, language: String? = "en") {
+        if (!UUID_SAFE_REGEX.matches(uuid)) return
         val dateLinked = SimpleDateFormat("MMM dd 'at' h:mm a", Locale.getDefault()).format(Date())
+        val safeAccount = accountName?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
         val publicDeviceData = mutableMapOf<String, Any>(
-            "name" to name,
-            "browser" to browser,
+            "name" to name.trim().take(60).ifEmpty { "Linked PC" },
+            "browser" to browser.trim().take(40).ifEmpty { "Chrome" },
             "dateLinked" to dateLinked,
             "status" to "active",
             "syncEnabled" to true,
-            "language" to (language ?: "en")
+            "language" to (language ?: "en").take(10)
         )
-        if (accountName != null) {
-            publicDeviceData["accountName"] = accountName
+        if (safeAccount != null) {
+            publicDeviceData["accountName"] = safeAccount
         }
         devicesRef.child(uuid).setValue(publicDeviceData).await()
     }
 
     suspend fun updateDeviceLanguage(uuid: String, language: String) {
+        if (!UUID_SAFE_REGEX.matches(uuid)) return
         try {
-            devicesRef.child(uuid).child("language").setValue(language).await()
+            devicesRef.child(uuid).child("language").setValue(language.take(10)).await()
         } catch (e: Exception) {
             Log.e("FirebaseManager", "Failed to update device language for $uuid", e)
         }
@@ -139,6 +158,7 @@ class FirebaseManager {
 
     suspend fun updateSyncState(uuids: List<String>, isEnabled: Boolean, status: String = "active") {
         for (uuid in uuids) {
+            if (!UUID_SAFE_REGEX.matches(uuid)) continue
             try {
                 devicesRef.child(uuid).child("syncEnabled").setValue(isEnabled).await()
                 devicesRef.child(uuid).child("status").setValue(status).await()
@@ -149,10 +169,12 @@ class FirebaseManager {
     }
 
     suspend fun updateAccountName(uuids: List<String>, accountName: String?) {
+        val safeAccount = accountName?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
         for (uuid in uuids) {
+            if (!UUID_SAFE_REGEX.matches(uuid)) continue
             try {
-                if (accountName != null) {
-                    devicesRef.child(uuid).child("accountName").setValue(accountName).await()
+                if (safeAccount != null) {
+                    devicesRef.child(uuid).child("accountName").setValue(safeAccount).await()
                 } else {
                     devicesRef.child(uuid).child("accountName").removeValue().await()
                 }
@@ -227,13 +249,16 @@ class FirebaseManager {
                             "OTP dispatched to target PC $uuid (domainMatch=${candidate.hasDomainMatch}, recentIntent=${candidate.hasRecentIntent}, recentLogin=${candidate.hasRecentLogin}, focused=${candidate.isFocused})"
                         )
 
-                        // Auto-expire encrypted OTP from Firebase after 30 seconds
-                        managerScope.launch {
+                        // Auto-expire encrypted OTP from Firebase after 30 seconds; cancel any prior timer
+                        // for the same UUID so an older OTP cannot delete a freshly re-sent OTP.
+                        activeExpiryJobs[uuid]?.cancel()
+                        val job = expiryScope.launch {
                             delay(30000)
                             try {
-                                otpsRef.child(uuid).removeValue()
+                                otpsRef.child(uuid).removeValue().await()
                             } catch (_: Exception) {}
                         }
+                        activeExpiryJobs[uuid] = job
                     } catch (e: Exception) {
                         Log.e("FirebaseManager", "Failed to dispatch OTP to $uuid", e)
                     }
@@ -344,27 +369,27 @@ class FirebaseManager {
             uuid = uuid,
             keyBase64 = key,
             exists = true,
-            status = json.optString("status", "").ifBlank { null },
+            status = json.optNonNullString("status", "").ifBlank { null },
             lastSeen = json.optLong("lastSeen", 0L),
             lastActive = json.optLong("lastActive", 0L),
             isIdle = json.optBoolean("isIdle", false),
-            systemState = json.optString("systemState", "active").ifBlank { "active" },
+            systemState = json.optNonNullString("systemState", "active").ifBlank { "active" },
             isFocused = json.optBoolean("isFocused", false),
-            activeDomain = json.optString("activeDomain", "").lowercase(),
-            activeTitle = json.optString("activeTitle", "").lowercase(),
+            activeDomain = json.optNonNullString("activeDomain", "").lowercase(),
+            activeTitle = json.optNonNullString("activeTitle", "").lowercase(),
             openDomains = openDomains,
             intentActive = intentObj?.optBoolean("active", false) ?: false,
             intentTs = intentObj?.optLong("ts", 0L) ?: 0L,
-            intentHost = intentObj?.optString("host", "")?.lowercase() ?: "",
-            intentTabHost = intentObj?.optString("tabHost", "")?.lowercase() ?: "",
-            intentTitle = intentObj?.optString("title", "")?.lowercase() ?: "",
-            intentTabTitle = intentObj?.optString("tabTitle", "")?.lowercase() ?: "",
+            intentHost = intentObj?.optNonNullString("host", "")?.lowercase() ?: "",
+            intentTabHost = intentObj?.optNonNullString("tabHost", "")?.lowercase() ?: "",
+            intentTitle = intentObj?.optNonNullString("title", "")?.lowercase() ?: "",
+            intentTabTitle = intentObj?.optNonNullString("tabTitle", "")?.lowercase() ?: "",
             loginActive = loginObj?.optBoolean("active", false) ?: false,
             loginTs = loginObj?.optLong("ts", 0L) ?: 0L,
-            loginHost = loginObj?.optString("host", "")?.lowercase() ?: "",
-            loginTabHost = loginObj?.optString("tabHost", "")?.lowercase() ?: "",
-            loginTitle = loginObj?.optString("title", "")?.lowercase() ?: "",
-            loginTabTitle = loginObj?.optString("tabTitle", "")?.lowercase() ?: ""
+            loginHost = loginObj?.optNonNullString("host", "")?.lowercase() ?: "",
+            loginTabHost = loginObj?.optNonNullString("tabHost", "")?.lowercase() ?: "",
+            loginTitle = loginObj?.optNonNullString("title", "")?.lowercase() ?: "",
+            loginTabTitle = loginObj?.optNonNullString("tabTitle", "")?.lowercase() ?: ""
         )
     }
 
@@ -411,7 +436,14 @@ class FirebaseManager {
         keyBase64: String,
         targetUuid: String = "ALL"
     ): Map<String, String> {
-        val keyBytes = Base64.decode(keyBase64, Base64.DEFAULT)
+        val keyBytes = try {
+            Base64.decode(keyBase64.trim(), Base64.DEFAULT)
+        } catch (_: IllegalArgumentException) {
+            Base64.decode(keyBase64.trim(), Base64.URL_SAFE or Base64.NO_WRAP)
+        }
+        require(keyBytes.size == 16 || keyBytes.size == 24 || keyBytes.size == 32) {
+            "Invalid AES key byte length: ${keyBytes.size}"
+        }
         val secretKey = SecretKeySpec(keyBytes, "AES")
 
         val iv = ByteArray(12)

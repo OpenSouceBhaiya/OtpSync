@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -108,6 +109,58 @@ fun SettingsScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
+    }
+
+    var showNotificationDisclosure by remember { mutableStateOf(false) }
+
+    if (showNotificationDisclosure) {
+        AlertDialog(
+            onDismissRequest = { showNotificationDisclosure = false },
+            title = { Text("Notification Access Disclosure", fontWeight = FontWeight.Bold, color = TextPrimary) },
+            text = {
+                Column {
+                    Text(
+                        "OTP Sync reads incoming notification titles and message text strictly on your device to detect verification codes (OTPs).\n\n" +
+                            "• Non-OTP notifications are ignored locally and never stored.\n" +
+                            "• When linked, detected OTPs are end-to-end encrypted (AES-256-GCM) with your paired PC key before syncing for auto-expiry (30s).\n" +
+                            "• You can revoke this access at any time in Android Settings.",
+                        color = TextSecondary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    TextButton(
+                        onClick = {
+                            try {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.opensourcebhaiya.com/legal/terms-of-service#s9")))
+                            } catch (_: Exception) {}
+                        },
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text("Read Privacy Policy & Terms", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showNotificationDisclosure = false
+                        try {
+                            context.startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+                        } catch (e: Exception) {
+                            android.util.Log.e("Settings", "Failed to open notification settings", e)
+                        }
+                    }
+                ) {
+                    Text("Continue")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNotificationDisclosure = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.surface
+        )
     }
     
     val _trigger = lifecycleTrigger
@@ -279,15 +332,14 @@ fun SettingsScreen(
                         .then(if (notifBorder != null) Modifier.border(notifBorder, RoundedCornerShape(8.dp)) else Modifier)
                         .clickable {
                             if (!isNotificationAccessGranted) {
-                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                                    notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
+                                showNotificationDisclosure = true
+                            } else {
+                                try {
                                     val intent = Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
                                     context.startActivity(intent)
+                                } catch (e: Exception) {
+                                    android.util.Log.e("Settings", "Failed to open notification settings", e)
                                 }
-                            } else {
-                                val intent = Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
-                                context.startActivity(intent)
                             }
                         }
                         .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -330,8 +382,12 @@ fun SettingsScreen(
                                 if (!isSmsPermissionGranted) {
                                     smsPermissionLauncher.launch(arrayOf(android.Manifest.permission.RECEIVE_SMS, android.Manifest.permission.READ_SMS))
                                 } else {
-                                    val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
-                                    context.startActivity(intent)
+                                    try {
+                                        val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
+                                        context.startActivity(intent)
+                                    } catch (e: Exception) {
+                                        android.util.Log.e("Settings", "Failed to open app details", e)
+                                    }
                                 }
                             }
                             .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -690,8 +746,12 @@ fun SettingsScreen(
                     .graphicsLayer(scaleX = contactUsPulseScale, scaleY = contactUsPulseScale)
                     .background(highlightContactUsColor, shape = RoundedCornerShape(8.dp)),
                 onClick = {
-                    val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.opensourcebhaiya.com/contact"))
-                    context.startActivity(intent)
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.opensourcebhaiya.com/contact"))
+                        context.startActivity(intent)
+                    } catch (e: Exception) {
+                        android.util.Log.e("Settings", "Failed to open contact URL", e)
+                    }
                 }
             )
             
@@ -727,8 +787,26 @@ fun SettingsScreen(
                     .graphicsLayer(scaleX = pulseScale, scaleY = pulseScale)
                     .background(highlightColor, shape = RoundedCornerShape(8.dp)),
                 onClick = {
-                    val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.opensourcebhaiya.com/bug-report"))
-                    context.startActivity(intent)
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.opensourcebhaiya.com/bug-report"))
+                        context.startActivity(intent)
+                    } catch (e: Exception) {
+                        android.util.Log.e("Settings", "Failed to open bug report URL", e)
+                    }
+                }
+            )
+
+            SettingsItem(
+                title = com.opensourcebhaiya.otpsync.data.AppStrings.get("privacy_policy_title", currentLang),
+                subtitle = com.opensourcebhaiya.otpsync.data.AppStrings.get("privacy_policy_sub", currentLang),
+                icon = Icons.Default.Lock,
+                onClick = {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.opensourcebhaiya.com/legal/terms-of-service#s9"))
+                        context.startActivity(intent)
+                    } catch (e: Exception) {
+                        android.util.Log.e("Settings", "Failed to open privacy policy URL", e)
+                    }
                 }
             )
 
@@ -749,8 +827,12 @@ fun SettingsScreen(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.clickable {
-                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.opensourcebhaiya.com"))
-                        context.startActivity(intent)
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.opensourcebhaiya.com"))
+                            context.startActivity(intent)
+                        } catch (e: Exception) {
+                            android.util.Log.e("Settings", "Failed to open website URL", e)
+                        }
                     }.padding(8.dp)
                 ) {
                     Icon(

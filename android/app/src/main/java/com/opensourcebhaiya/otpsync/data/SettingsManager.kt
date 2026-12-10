@@ -75,6 +75,10 @@ class SettingsManager(context: Context) {
         sharedPreferences.edit()
             .putString("connected_accounts_list", accounts.joinToString(","))
             .remove("account_name_$email")
+            .remove("refresh_token_$email")
+            .remove("access_token_$email")
+            .remove("access_token_expiry_$email")
+            .remove("account_enabled_time_$email")
             .apply()
     }
 
@@ -270,10 +274,6 @@ class SettingsManager(context: Context) {
     fun removeLinkedDeviceKey(uuid: String) {
         val uuids = getLinkedDeviceUuids().toMutableSet()
         uuids.remove(uuid)
-        val editor = sharedPreferences.edit()
-        editor.remove(KEY_LINKED_DEVICE_UUIDS)
-        editor.apply()
-        
         sharedPreferences.edit()
             .putStringSet(KEY_LINKED_DEVICE_UUIDS, uuids)
             .remove("device_key_$uuid")

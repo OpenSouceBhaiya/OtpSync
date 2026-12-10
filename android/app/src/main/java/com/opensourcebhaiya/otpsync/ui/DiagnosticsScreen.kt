@@ -59,7 +59,7 @@ fun DiagnosticsScreen(
     val scrollState = rememberScrollState()
 
     // Real-time log state
-    var rawLogs by remember { mutableStateOf(FileLogger.getAllLogs(context)) }
+    var rawLogs by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("ALL") } // ALL, SMS, NOTIF, ERROR
     var autoRefresh by remember { mutableStateOf(true) }
 
@@ -88,15 +88,15 @@ fun DiagnosticsScreen(
         isBatteryOptIgnored = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
 
         canDrawOverlays = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(context) else true
-        rawLogs = FileLogger.getAllLogs(context)
     }
 
     LaunchedEffect(Unit) {
         refreshSystemStatus()
+        rawLogs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { FileLogger.getAllLogs(context) }
         while (true) {
             delay(2000)
             if (autoRefresh) {
-                rawLogs = FileLogger.getAllLogs(context)
+                rawLogs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { FileLogger.getAllLogs(context) }
             }
         }
     }
@@ -723,46 +723,46 @@ fun DiagnosticsScreen(
                         .heightIn(min = 260.dp, max = 460.dp)
                         .padding(12.dp)
                 ) {
-                    SelectionContainer {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            if (filteredLines.isEmpty()) {
-                                item {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(32.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Icon(Icons.Outlined.Info, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(28.dp))
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        Text(
-                                            text = "No log records found for '$selectedFilter'",
-                                            color = TextSecondary,
-                                            fontSize = 13.sp,
-                                            fontFamily = FontFamily.Monospace
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = "Trigger an SMS, notification, or use the tester above to see live events.",
-                                            color = TextSecondary.copy(alpha = 0.6f),
-                                            fontSize = 11.sp,
-                                            softWrap = true,
-                                            lineHeight = 16.sp
-                                        )
-                                    }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        if (filteredLines.isEmpty()) {
+                            item {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(Icons.Outlined.Info, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(28.dp))
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = "No log records found for '$selectedFilter'",
+                                        color = TextSecondary,
+                                        fontSize = 13.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "Trigger an SMS, notification, or use the tester above to see live events.",
+                                        color = TextSecondary.copy(alpha = 0.6f),
+                                        fontSize = 11.sp,
+                                        softWrap = true,
+                                        lineHeight = 16.sp
+                                    )
                                 }
-                            } else {
-                                items(filteredLines) { line ->
-                                    val lineColor = when {
-                                        line.contains("SUCCESS", ignoreCase = true) || line.contains("Phase 1 Anchor Matched", ignoreCase = true) -> SuccessGreen
-                                        line.contains("FAILED", ignoreCase = true) || line.contains("ERROR", ignoreCase = true) || line.contains("CRASH", ignoreCase = true) -> ErrorRed
-                                        line.contains("SMS", ignoreCase = true) -> Color(0xFF60A5FA) // Blue
-                                        line.contains("Notification", ignoreCase = true) -> Color(0xFFFBBF24) // Yellow
-                                        line.contains("rejected", ignoreCase = true) -> Color(0xFFFF9800) // Orange
-                                        else -> Color(0xFFD1D5DB)
-                                    }
+                            }
+                        } else {
+                            items(filteredLines) { line ->
+                                val lineColor = when {
+                                    line.contains("SUCCESS", ignoreCase = true) || line.contains("Phase 1 Anchor Matched", ignoreCase = true) -> SuccessGreen
+                                    line.contains("FAILED", ignoreCase = true) || line.contains("ERROR", ignoreCase = true) || line.contains("CRASH", ignoreCase = true) -> ErrorRed
+                                    line.contains("SMS", ignoreCase = true) -> Color(0xFF60A5FA) // Blue
+                                    line.contains("Notification", ignoreCase = true) -> Color(0xFFFBBF24) // Yellow
+                                    line.contains("rejected", ignoreCase = true) -> Color(0xFFFF9800) // Orange
+                                    else -> Color(0xFFD1D5DB)
+                                }
+                                SelectionContainer {
                                     Text(
                                         text = line,
                                         color = lineColor,

@@ -21,14 +21,6 @@ class SmsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
 
-        val settingsManager = SettingsManager(context)
-        FileLogger.log(context, "[SMS_RECEIVER] SMS broadcast received. isSyncEnabled=${settingsManager.isSyncEnabled()}")
-
-        if (!settingsManager.isSyncEnabled()) {
-            FileLogger.log(context, "[SMS_RECEIVER] Sync engine is disabled in settings. Skipping SMS extraction.")
-            return
-        }
-
         val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
         if (messages.isNullOrEmpty()) {
             FileLogger.log(context, "[SMS_RECEIVER] Intent returned empty or null SMS message bundle.")
@@ -44,24 +36,36 @@ class SmsReceiver : BroadcastReceiver() {
         }
         if (senderToMessage.isEmpty()) return
 
-        // Acquire Partial WakeLock and hand off all extraction/DB/network work off the Main Thread immediately
-        // so Android's 10-second BroadcastReceiver timeout never triggers.
-        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-        val wakeLock = powerManager?.newWakeLock(
-            android.os.PowerManager.PARTIAL_WAKE_LOCK,
-            "OtpSync:SmsReceiver"
-        )?.apply {
-            setReferenceCounted(false)
-            acquire(15_000L)
-        }
+        // Hand off ALL Keystore/SettingsManager/extraction/DB/network work off the Main Thread immediately
+        // so Android's 10-second BroadcastReceiver ANR limit is never threatened on cold start.
+        val appContext = context.applicationContext ?: context
+        val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        val wakeLock = try {
+            powerManager?.newWakeLock(
+                android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                "OtpSync:SmsReceiver"
+            )?.apply {
+                setReferenceCounted(false)
+                acquire(15_000L)
+            }
+        } catch (_: Exception) { null }
 
         val pendingResult = goAsync()
-        val appContext = context.applicationContext ?: context
         val scope = CoroutineScope(Dispatchers.Default)
 
         scope.launch {
             try {
-                for ((sender, bodyBuilder) in senderToMessage) {
+                kotlinx.coroutines.withTimeoutOrNull(8_500L) {
+                    val settingsManager = SettingsManager(appContext)
+                    val syncEnabled = settingsManager.isSyncEnabled()
+                    FileLogger.log(appContext, "[SMS_RECEIVER] SMS broadcast received. isSyncEnabled=$syncEnabled")
+
+                    if (!syncEnabled) {
+                        FileLogger.log(appContext, "[SMS_RECEIVER] Sync engine is disabled in settings. Skipping SMS extraction.")
+                        return@withTimeoutOrNull
+                    }
+
+                    for ((sender, bodyBuilder) in senderToMessage) {
                     val fullText = bodyBuilder.toString()
                     val safeSender = FileLogger.maskSender(sender)
                     FileLogger.log(appContext, "[SMS_RECEIVED] Sender: $safeSender, Length: ${fullText.length}")
@@ -109,20 +113,17 @@ class SmsReceiver : BroadcastReceiver() {
 
                     // 1. INSTANT Clipboard Copy (ONLY for fresh OTP or genuine resend, NEVER on simultaneous dual arrival!)
                     if (!isDualArrival && settingsManager.isClipboardCopyEnabled()) {
-                        try {
-                            val clipIntent = Intent(appContext, com.opensourcebhaiya.otpsync.ui.TransparentClipboardActivity::class.java).apply {
-                                putExtra("EXTRA_OTP_CODE", otpCode)
-                                putExtra("EXTRA_IS_DUPLICATE", isResentDuplicate)
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-                            }
-                            appContext.startActivity(clipIntent)
-                        } catch (e: Exception) {
-                            Log.e("SmsReceiver", "Clipboard failed", e)
-                        }
+                        com.opensourcebhaiya.otpsync.utils.ToastManager.deliverOtpToClipboard(
+                            appContext,
+                            otpCode,
+                            isResentDuplicate,
+                            sender
+                        )
                     }
 
-                    val defaultExpiry = System.currentTimeMillis() + 10 * 60 * 1000L
-                    val validExpiry = extractedOtp.expiresAt?.takeIf { it > System.currentTimeMillis() + 30_000L } ?: defaultExpiry
+                    val nowMs = System.currentTimeMillis()
+                    val defaultExpiry = nowMs + 10 * 60 * 1000L
+                    val validExpiry = extractedOtp.expiresAt?.takeIf { it > nowMs + 30_000L } ?: defaultExpiry
 
                     try {
                         val db = AppDatabase.getDatabase(appContext)
@@ -165,7 +166,7 @@ class SmsReceiver : BroadcastReceiver() {
                             otpCode = otpCode,
                             sender = sender,
                             activeDeviceKeys = allKeys,
-                            expiresAt = extractedOtp.expiresAt ?: (System.currentTimeMillis() + 5 * 60 * 1000L),
+                            expiresAt = validExpiry,
                             isPhoneInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(appContext),
                             messageBody = fullText
                         )
@@ -187,7 +188,7 @@ class SmsReceiver : BroadcastReceiver() {
 
                         if (sentToDevicesString != null) {
                             AppDatabase.insertMutex.withLock {
-                                val current = db.otpDao().getOtpByCodeRecent(otpCode, System.currentTimeMillis() - 6 * 60 * 1000L)
+                                val current = db.otpDao().getOtpByCodeRecent(otpCode, System.currentTimeMillis() - 10 * 60 * 1000L)
                                 if (current != null) {
                                     db.otpDao().updateOtp(current.copy(sentToDevices = sentToDevicesString))
                                 }
@@ -197,6 +198,7 @@ class SmsReceiver : BroadcastReceiver() {
                         Log.e("SmsReceiver", "Error saving SMS OTP", e)
                         FileLogger.logError(appContext, "SmsReceiver", "Error saving SMS OTP", e)
                     }
+                }
                 }
             } finally {
                 try {

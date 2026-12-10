@@ -33,12 +33,16 @@ class OtpHistoryViewModel(
 
     private fun startObserving() {
         viewModelScope.launch {
-            repository.getAllOtps().collectLatest { otps ->
-                if (otps.isNotEmpty()) {
-                    _uiState.value = HistoryUiState.Success(otps)
-                } else {
-                    _uiState.value = HistoryUiState.Empty
+            try {
+                repository.getAllOtps().collectLatest { otps ->
+                    if (otps.isNotEmpty()) {
+                        _uiState.value = HistoryUiState.Success(otps)
+                    } else {
+                        _uiState.value = HistoryUiState.Empty
+                    }
                 }
+            } catch (_: Exception) {
+                _uiState.value = HistoryUiState.Empty
             }
         }
     }

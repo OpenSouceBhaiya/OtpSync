@@ -109,14 +109,22 @@ function formatCountdown(msRemaining) {
     return { text, color };
 }
 
-function renderOtpHistory() {
-    clearOtpHistoryTimers();
+let lastRenderedHistorySig = null;
+
+function renderOtpHistory(force = false) {
     chrome.storage.local.get(['otpHistory'], (data) => {
         if (chrome.runtime.lastError || !data) return;
         const history = ((data && Array.isArray(data.otpHistory)) ? data.otpHistory : []).filter(item => {
             const exp = item.expiresAt || (item.time + 10 * 60 * 1000);
             return Date.now() < exp;
         });
+
+        const sig = JSON.stringify(history.map(h => `${h.otp}|${h.time}|${Boolean(h.isDuplicate)}`));
+        if (!force && sig === lastRenderedHistorySig) {
+            return;
+        }
+        lastRenderedHistorySig = sig;
+        clearOtpHistoryTimers();
         chrome.storage.local.set({ otpHistory: history });
 
         const container = document.getElementById('otp-history-list');
@@ -171,7 +179,7 @@ function renderOtpHistory() {
                 const msLeft = expiresAt - Date.now();
                 if (msLeft <= 0) {
                     clearInterval(intervalId);
-                    renderOtpHistory();
+                    renderOtpHistory(true);
                     return;
                 }
                 const fmt = formatCountdown(msLeft);
@@ -299,8 +307,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     closeMenu();
                     renderLanguageMenu();
 
-                    if (typeof updateGreeting === 'function') {
-                        updateGreeting();
+                    if (typeof renderGreeting === 'function') {
+                        renderGreeting();
                     }
                     chrome.storage.local.get(['uuid'], (res) => {
                         if (res && res.uuid) {
@@ -361,8 +369,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (window.I18N && typeof window.I18N.applyTranslations === 'function') {
                     window.I18N.applyTranslations();
                 }
-                if (typeof updateGreeting === 'function') {
-                    updateGreeting();
+                if (typeof renderGreeting === 'function') {
+                    renderGreeting();
                 }
             }
         });
@@ -383,7 +391,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         } else if (message.action === "status_update" && message.statusData) {
             applyStatusData(message.statusData);
         } else if (message.action === "otp_received") {
-            renderOtpHistory();
+            renderOtpHistory(true);
         } else if (message.action === "global_error_updated") {
             updateGlobalErrors();
         }
@@ -433,9 +441,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                             });
                         } catch (e) { console.warn("Failed to notify Firebase of termination:", e); }
                     }
+                    const { appLanguage } = await chrome.storage.local.get(['appLanguage']);
                     await chrome.storage.local.clear();
                     // Mark as terminated so next popup open shows Session Ended, not QR
-                    await chrome.storage.local.set({ terminated: true });
+                    await chrome.storage.local.set({ terminated: true, ...(appLanguage ? { appLanguage } : {}) });
                     try {
                         chrome.runtime.sendMessage({ action: "stop_listening" }).catch(() => {});
                     } catch(e) { console.warn("Failed to send stop_listening message:", e); }
@@ -449,7 +458,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (reloginBtn) {
         reloginBtn.addEventListener('click', async () => {
             chrome.runtime.sendMessage({ action: "stop_listening" }).catch(() => {});
+            const { appLanguage } = await chrome.storage.local.get(['appLanguage']);
             await chrome.storage.local.clear();
+            if (appLanguage) await chrome.storage.local.set({ appLanguage });
             window.location.reload();
         });
     }
@@ -512,13 +523,16 @@ document.addEventListener('DOMContentLoaded', async () => {
             logoContainer.classList.remove('status-warning', 'status-error', 'status-active');
         }
 
-        // Sync language from phone if provided in device metadata
-        if (data && data.language && window.I18N && window.I18N.getCurrentLanguage() !== data.language) {
-            window.I18N.setAppLanguage(data.language);
-            const labelEl = document.getElementById('lang-current-label');
-            const langs = window.I18N.getAvailableLanguages();
-            const matched = langs.find(l => l.code === data.language);
-            if (labelEl && matched) labelEl.textContent = matched.name || matched.code;
+        // Sync language from phone only when phone's metadata language actually changes
+        if (data && data.language && window.I18N && window.lastSyncedPhoneLang !== data.language) {
+            window.lastSyncedPhoneLang = data.language;
+            if (window.I18N.getCurrentLanguage() !== data.language) {
+                window.I18N.setAppLanguage(data.language);
+                const labelEl = document.getElementById('lang-current-label');
+                const langs = window.I18N.getAvailableLanguages();
+                const matched = langs.find(l => l.code === data.language);
+                if (labelEl && matched) labelEl.textContent = matched.name || matched.code;
+            }
         }
 
         // If status is terminated or syncEnabled is false AND status is terminated, go direct to terminated view
@@ -683,11 +697,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     let pollInterval;
+    let isPollInFlight = false;
     function pollForLink(uuid, aesKey) {
         const firebaseUrl = `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`;
         if (pollInterval) clearInterval(pollInterval);
 
         pollInterval = setInterval(async () => {
+            if (isPollInFlight) return;
+            isPollInFlight = true;
             try {
                 const response = await fetch(firebaseUrl, { cache: 'no-store' });
                 const data = await response.json();
@@ -713,6 +730,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             } catch (e) {
                 // Suppress console warning to keep console clean
+            } finally {
+                isPollInFlight = false;
             }
         }, 1500);
     }

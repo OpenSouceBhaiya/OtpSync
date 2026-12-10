@@ -94,27 +94,9 @@ class MainActivity : FragmentActivity() {
         
         super.onCreate(savedInstanceState)
         
-        // --- GLOBAL CRASH REPORTER ---
+        // --- CRASH LOG CHECK (Root UncaughtExceptionHandler lives in OtpSyncApplication) ---
         val crashPrefs = getSharedPreferences("crash_logs", android.content.Context.MODE_PRIVATE)
         val lastCrash = crashPrefs.getString("last_crash", null)
-
-        Thread.setDefaultUncaughtExceptionHandler { thread, exception ->
-            val stackTrace = android.util.Log.getStackTraceString(exception)
-            try {
-                com.opensourcebhaiya.otpsync.utils.FileLogger.logError(
-                    applicationContext,
-                    "FATAL CRASH in thread '${thread.name}': ${exception.message}\n$stackTrace",
-                    exception
-                )
-            } catch (_: Exception) {}
-            crashPrefs.edit()
-                .putString("last_crash", stackTrace)
-                .commit()
-            
-            // Kill the process cleanly so Android doesn't show generic ANR dialog
-            android.os.Process.killProcess(android.os.Process.myPid())
-            System.exit(1)
-        }
         
         // Wrap non-critical startup tasks in try-catch so they never block UI or crash dialog display
         try {
@@ -147,14 +129,18 @@ class MainActivity : FragmentActivity() {
 
         try {
             setContent {
-                var isUnlocked by remember { mutableStateOf(!settingsManager.isBiometricLockEnabled()) }
+                var isUnlocked by androidx.compose.runtime.saveable.rememberSaveable {
+                    mutableStateOf(!settingsManager.isBiometricLockEnabled())
+                }
                 var authError by remember { mutableStateOf<String?>(null) }
                 val intentState by currentIntent.collectAsState()
-                
-                var showCrashDialog by remember { mutableStateOf(lastCrash != null) }
+
+                var showCrashDialog by androidx.compose.runtime.saveable.rememberSaveable {
+                    mutableStateOf(lastCrash != null)
+                }
 
             OtpSyncTheme {
-                if (showCrashDialog && lastCrash != null) {
+                if (isUnlocked && showCrashDialog && lastCrash != null) {
                     val context = LocalContext.current
                     AlertDialog(
                         onDismissRequest = { },
@@ -169,9 +155,9 @@ class MainActivity : FragmentActivity() {
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Box(modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 96.dp, max = 220.dp)
                                     .background(Color(0xFF2D2938), RoundedCornerShape(8.dp))
                                     .padding(10.dp)
-                                    .fillMaxHeight(0.32f)
                                 ) {
                                     LazyColumn {
                                         item { Text(lastCrash, style = MaterialTheme.typography.bodySmall, color = Color.LightGray) }
@@ -180,9 +166,13 @@ class MainActivity : FragmentActivity() {
                                 Spacer(modifier = Modifier.height(12.dp))
                                 OutlinedButton(
                                     onClick = {
-                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        clipboard.setPrimaryClip(ClipData.newPlainText("Crash Log", lastCrash))
-                                        com.opensourcebhaiya.otpsync.utils.ToastManager.showCopyToast(context, "Copied")
+                                        com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(
+                                            context = context,
+                                            label = "Crash Log",
+                                            value = lastCrash,
+                                            isSensitive = false,
+                                            legacyToastMessage = "Copied"
+                                        )
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF00FFA3)),
@@ -201,24 +191,31 @@ class MainActivity : FragmentActivity() {
                         },
                         confirmButton = {
                             Button(onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Crash Log", lastCrash))
-                                
+                                com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(
+                                    context = context,
+                                    label = "Crash Log",
+                                    value = lastCrash,
+                                    isSensitive = false,
+                                    legacyToastMessage = ""
+                                )
+
                                 val subject = "Crash Report: OTP Sync Android"
                                 val body = "Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})\n\nCrash Log:\n$lastCrash"
                                 val uriText = "mailto:bug-report@opensourcebhaiya.com?" +
                                     "subject=" + android.net.Uri.encode(subject) +
                                     "&body=" + android.net.Uri.encode(body)
-                                
+
                                 val emailIntent = Intent(Intent.ACTION_SENDTO).apply {
                                     data = android.net.Uri.parse(uriText)
                                     putExtra(Intent.EXTRA_EMAIL, arrayOf("bug-report@opensourcebhaiya.com"))
                                     putExtra(Intent.EXTRA_SUBJECT, subject)
                                     putExtra(Intent.EXTRA_TEXT, body)
                                 }
+                                var launched = false
                                 try {
                                     context.startActivity(Intent.createChooser(emailIntent, "Send crash report..."))
-                                } catch (e: Exception) {
+                                    launched = true
+                                } catch (_: Exception) {
                                     try {
                                         val genericIntent = Intent(Intent.ACTION_SEND).apply {
                                             type = "message/rfc822"
@@ -227,13 +224,16 @@ class MainActivity : FragmentActivity() {
                                             putExtra(Intent.EXTRA_TEXT, body)
                                         }
                                         context.startActivity(Intent.createChooser(genericIntent, "Send crash report..."))
+                                        launched = true
                                     } catch (_: Exception) {
                                         com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Log copied! Please email bug-report@opensourcebhaiya.com", android.widget.Toast.LENGTH_LONG)
                                     }
                                 }
-                                
-                                crashPrefs.edit().remove("last_crash").apply()
-                                showCrashDialog = false
+
+                                if (launched) {
+                                    crashPrefs.edit().remove("last_crash").apply()
+                                    showCrashDialog = false
+                                }
                             }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) {
                                 Text("Report to Developer")
                             }
@@ -250,9 +250,9 @@ class MainActivity : FragmentActivity() {
                     )
                 } else if (isUnlocked) {
                     val context = LocalContext.current
-                    val networkObserver = remember { 
+                    val networkObserver = remember {
                         kotlinx.coroutines.flow.callbackFlow {
-                            val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                            val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
                             val callback = object : android.net.ConnectivityManager.NetworkCallback() {
                                 override fun onAvailable(network: android.net.Network) { trySend(true) }
                                 override fun onLost(network: android.net.Network) { trySend(false) }
@@ -260,12 +260,26 @@ class MainActivity : FragmentActivity() {
                                     trySend(networkCapabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET))
                                 }
                             }
-                            val request = android.net.NetworkRequest.Builder().addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
-                            connectivityManager.registerNetworkCallback(request, callback)
-                            val active = connectivityManager.activeNetwork
-                            val caps = connectivityManager.getNetworkCapabilities(active)
-                            trySend(caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true)
-                            awaitClose { connectivityManager.unregisterNetworkCallback(callback) }
+                            var registered = false
+                            if (connectivityManager != null) {
+                                try {
+                                    val request = android.net.NetworkRequest.Builder().addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+                                    connectivityManager.registerNetworkCallback(request, callback)
+                                    registered = true
+                                } catch (_: Exception) {}
+                                val active = connectivityManager.activeNetwork
+                                val caps = connectivityManager.getNetworkCapabilities(active)
+                                trySend(caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true)
+                            } else {
+                                trySend(true)
+                            }
+                            awaitClose {
+                                if (registered && connectivityManager != null) {
+                                    try {
+                                        connectivityManager.unregisterNetworkCallback(callback)
+                                    } catch (_: Exception) {}
+                                }
+                            }
                         }
                     }
                     val isOnline by networkObserver.collectAsState(initial = true)
@@ -279,12 +293,16 @@ class MainActivity : FragmentActivity() {
                         )
 
                         var showOverlay by remember { mutableStateOf(false) }
+                        var dismissedOffline by remember { mutableStateOf(false) }
                         LaunchedEffect(isOnline) {
                             if (!isOnline) {
-                                showOverlay = true
-                            } else if (showOverlay) {
-                                kotlinx.coroutines.delay(2000)
-                                showOverlay = false
+                                if (!dismissedOffline) showOverlay = true
+                            } else {
+                                dismissedOffline = false
+                                if (showOverlay) {
+                                    kotlinx.coroutines.delay(2000)
+                                    showOverlay = false
+                                }
                             }
                         }
 
@@ -293,11 +311,12 @@ class MainActivity : FragmentActivity() {
                             enter = androidx.compose.animation.fadeIn(animationSpec = androidx.compose.animation.core.tween(500)),
                             exit = androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.tween(800))
                         ) {
+                            val overlayInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .background(Color(0xE60F0C16))
-                                    .clickable(enabled = false) {}, 
+                                    .clickable(interactionSource = overlayInteraction, indication = null) {},
                                 contentAlignment = Alignment.Center
                             ) {
                                 androidx.compose.animation.AnimatedContent(
@@ -348,6 +367,13 @@ class MainActivity : FragmentActivity() {
                                             Text("No Internet Connection", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp)
                                             Spacer(modifier = Modifier.height(8.dp))
                                             Text("OTP Sync requires internet to beam codes.", color = Color.Gray, fontSize = 14.sp)
+                                            Spacer(modifier = Modifier.height(20.dp))
+                                            TextButton(onClick = {
+                                                dismissedOffline = true
+                                                showOverlay = false
+                                            }) {
+                                                Text("Continue Offline (Local Inbox)", color = Color(0xFFE2C4FF))
+                                            }
                                         }
                                     }
                                 }
@@ -434,10 +460,19 @@ class MainActivity : FragmentActivity() {
                     crashPrefs.edit().remove("last_crash").commit()
                     finish()
                 }
-                .setNeutralButton("Copy Crash Log") { _, _ ->
-                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Crash Log", crashLog))
-                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(this, "Crash log copied to clipboard!", android.widget.Toast.LENGTH_LONG)
+                .setNeutralButton("Copy & Restart") { _, _ ->
+                    com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(
+                        context = this,
+                        label = "Crash Log",
+                        value = crashLog,
+                        isSensitive = false,
+                        legacyToastMessage = "Crash log copied to clipboard!"
+                    )
+                    crashPrefs.edit().remove("last_crash").commit()
+                    startActivity(Intent(this, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    })
+                    finish()
                 }
                 .setNegativeButton("Dismiss") { _, _ ->
                     crashPrefs.edit().remove("last_crash").commit()

@@ -9,10 +9,13 @@ let lastHandledTime = 0;
 let lastDeliveredOtp = null;
 let lastDeliveredTime = 0;
 let iconAnimInterval = null;
+let pollTimerId = null;
+let pollGeneration = 0;
 let currentIconState = 'none';
 let currentUuid = null;
 let offscreenSetupPromise = null;
-const activeLoginFrames = new Map(); // tabId -> Set of frameKeys ("tabId:frameId")
+const UUID_SAFE_REGEX = /^[a-zA-Z0-9_-]{10,64}$/;
+const activeLoginFrames = new Map(); // tabId -> Set of frameIds
 
 self.addEventListener('unhandledrejection', (event) => {
     if (event.reason && event.reason.message && (
@@ -145,16 +148,8 @@ try {
 } catch (_) {}
 
 // ─── Keep-Alive Alarm ────────────────────────────────────────────────────────
-chrome.runtime.onSuspend.addListener(() => {
-    chrome.storage.local.get(['uuid'], (data) => {
-        if (data && data.uuid) {
-            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/status.json`, {
-                method: 'PUT',
-                body: JSON.stringify("inactive")
-            }).catch(() => {});
-        }
-    });
-});
+// Do NOT mark PC inactive on MV3 service-worker suspend (SW suspends every ~30s while Chrome is open!).
+// Browser/window close is handled by offscreen fetch(keepalive) + 20s lastSeen TTL on Android.
 
 chrome.alarms.create("keepAlive", { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener(async (alarm) => {
@@ -199,40 +194,45 @@ async function injectIntoAllTabs() {
 
 chrome.runtime.onInstalled.addListener(() => {
     injectIntoAllTabs();
+    chrome.storage.local.get(['linked', 'uuid', 'aesKey'], (data) => {
+        if (data && data.linked && data.uuid && data.aesKey && UUID_SAFE_REGEX.test(data.uuid)) {
+            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ extVersion: 3 })
+            }).catch(() => {});
+        }
+    });
 });
 injectIntoAllTabs();
 
 chrome.runtime.onStartup.addListener(() => {
-    chrome.storage.local.get(['linked', 'uuid', 'aesKey'], async (data) => {
-        if (data.linked && data.uuid && data.aesKey) {
-            sendDeviceHeartbeat(data.uuid, true);
+    chrome.storage.local.get(['linked', 'uuid', 'aesKey', 'terminated'], async (data) => {
+        if (data.linked && !data.terminated && data.uuid && data.aesKey && UUID_SAFE_REGEX.test(data.uuid)) {
+            sendDeviceHeartbeat(data.uuid, false, true);
             const hasDoc = await chrome.offscreen.hasDocument().catch(() => false);
             startListening(data.uuid, data.aesKey, !hasDoc);
         } else {
-            setToolbarIcon('error');
+            setToolbarIcon(data && data.terminated ? 'none' : 'error');
         }
     });
 });
 
-chrome.storage.local.get(['linked', 'uuid', 'aesKey'], async (data) => {
-    if (data.linked && data.uuid && data.aesKey) {
-        // Ping firebase to tell Android this device is online and active
-        sendDeviceHeartbeat(data.uuid, true);
-        fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/extVersion.json`, {
-            method: 'PUT',
-            body: '3'
-        }).catch(() => {});
-
+chrome.storage.local.get(['linked', 'uuid', 'aesKey', 'terminated'], async (data) => {
+    if (data.linked && !data.terminated && data.uuid && data.aesKey && UUID_SAFE_REGEX.test(data.uuid)) {
         const hasDoc = await chrome.offscreen.hasDocument().catch(() => false);
         startListening(data.uuid, data.aesKey, !hasDoc);
     } else {
-        setToolbarIcon('error');
+        setToolbarIcon(data && data.terminated ? 'none' : 'error');
     }
 });
 
 // ─── Message Handler ──────────────────────────────────────────────────────────
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.action === "force_icon") {
+    if (!sender || sender.id !== chrome.runtime.id || !message || !message.action) return;
+    const isFromTab = Boolean(sender.tab);
+
+    if (!isFromTab && message.action === "force_icon") {
         setToolbarIcon(message.state);
         if (message.state === 'active' && currentUuid) {
             // Immediately attempt to fetch the latest state since internet is back
@@ -244,19 +244,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     }
                 }).catch(() => {});
         }
-    } else if (message.action === "start_listening") {
+    } else if (!isFromTab && message.action === "start_listening") {
         chrome.storage.local.get(['uuid', 'aesKey'], (data) => {
-            if (data.uuid && data.aesKey) {
+            if (data.uuid && data.aesKey && UUID_SAFE_REGEX.test(data.uuid)) {
                 sendDeviceHeartbeat(data.uuid, true, true);
-                fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/extVersion.json`, {
-                    method: 'PUT',
-                    body: '3'
+                fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ extVersion: 3 })
                 }).catch(() => {});
                 startListening(data.uuid, data.aesKey, true);
             }
         });
-    } else if (message.action === "stop_listening") {
+    } else if (!isFromTab && message.action === "stop_listening") {
         isListening = false;
+        pollGeneration++;
+        if (pollTimerId) { clearTimeout(pollTimerId); pollTimerId = null; }
         setToolbarIcon('none');
         if (iconAnimInterval) { clearInterval(iconAnimInterval); iconAnimInterval = null; }
         // Close offscreen doc when explicitly stopped (preserve last status cleanly)
@@ -266,22 +269,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 await chrome.offscreen.closeDocument().catch(() => {});
             }
         }).catch(() => {});
-    } else if (message.action === "copy_to_clipboard") {
+    } else if (!isFromTab && message.action === "copy_to_clipboard") {
         copyToClipboard(message.text);
     } else if (message.action === "pc_login_detected") {
-        const senderTab = sender && sender.tab ? sender.tab : null;
+        const senderTab = sender.tab || null;
         if (senderTab && senderTab.id !== undefined) {
-            const frameId = (sender && sender.frameId !== undefined) ? sender.frameId : 0;
+            const frameId = (sender.frameId !== undefined) ? sender.frameId : 0;
             if (!activeLoginFrames.has(senderTab.id)) activeLoginFrames.set(senderTab.id, new Set());
             activeLoginFrames.get(senderTab.id).add(frameId);
         }
         const tabUrl = senderTab ? (senderTab.url || senderTab.pendingUrl || '') : '';
         const tabHost = extractHostSafe(tabUrl);
         const tabTitle = senderTab ? (senderTab.title || '').substring(0, 100) : '';
-        const frameHost = (message.url || tabHost || '').toLowerCase();
-        const combinedTitle = (message.title || tabTitle || '').substring(0, 100);
-        chrome.storage.local.get(['uuid'], (data) => {
-            if (!data.uuid) return;
+        const senderFrameHost = extractHostSafe(sender.url || '');
+        const frameHost = (senderFrameHost || tabHost || '').toLowerCase().substring(0, 128);
+        const combinedTitle = (tabTitle || (typeof message.title === 'string' ? message.title : '')).substring(0, 100);
+        chrome.storage.local.get(['uuid', 'linked'], (data) => {
+            if (!data.uuid || !data.linked || !UUID_SAFE_REGEX.test(data.uuid)) return;
             sendDeviceHeartbeat(data.uuid, true, true);
             fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/pcLoginActive.json`, {
                 method: 'PUT',
@@ -296,30 +300,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             }).catch(() => {});
         });
     } else if (message.action === "pc_login_cleared") {
-        const senderTab = sender && sender.tab ? sender.tab : null;
+        const senderTab = sender.tab || null;
         if (senderTab && senderTab.id !== undefined && activeLoginFrames.has(senderTab.id)) {
-            const frameId = (sender && sender.frameId !== undefined) ? sender.frameId : 0;
+            const frameId = (sender.frameId !== undefined) ? sender.frameId : 0;
             const frameSet = activeLoginFrames.get(senderTab.id);
             frameSet.delete(frameId);
             if (frameSet.size === 0) activeLoginFrames.delete(senderTab.id);
         }
         if (activeLoginFrames.size === 0) {
-            chrome.storage.local.get(['uuid'], (data) => {
-                if (!data.uuid) return;
+            chrome.storage.local.get(['uuid', 'linked'], (data) => {
+                if (!data.uuid || !data.linked || !UUID_SAFE_REGEX.test(data.uuid)) return;
                 fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/pcLoginActive.json`, {
                     method: 'DELETE'
                 }).catch(() => {});
             });
         }
     } else if (message.action === "otp_intent") {
-        const senderTab = sender && sender.tab ? sender.tab : null;
+        const senderTab = sender.tab || null;
         const tabUrl = senderTab ? (senderTab.url || senderTab.pendingUrl || '') : '';
         const tabHost = extractHostSafe(tabUrl);
         const tabTitle = senderTab ? (senderTab.title || '').substring(0, 100) : '';
-        const frameHost = (message.host || tabHost || '').toLowerCase();
-        const combinedTitle = (message.title || tabTitle || '').substring(0, 100);
-        chrome.storage.local.get(['uuid'], (data) => {
-            if (!data.uuid) return;
+        const senderFrameHost = extractHostSafe(sender.url || '');
+        const frameHost = (senderFrameHost || tabHost || '').toLowerCase().substring(0, 128);
+        const combinedTitle = (tabTitle || (typeof message.title === 'string' ? message.title : '')).substring(0, 100);
+        const src = (typeof message.source === 'string' ? message.source : 'dom').substring(0, 40);
+        chrome.storage.local.get(['uuid', 'linked'], (data) => {
+            if (!data.uuid || !data.linked || !UUID_SAFE_REGEX.test(data.uuid)) return;
             sendDeviceHeartbeat(data.uuid, true, true);
             fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/otpIntent.json`, {
                 method: 'PUT',
@@ -329,22 +335,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     tabHost: tabHost,
                     title: combinedTitle,
                     tabTitle: tabTitle,
-                    source: message.source || 'dom',
+                    source: src,
                     ts: SERVER_TS
                 })
             }).catch(() => {});
         });
     } else if (message.action === "user_activity") {
-        chrome.storage.local.get(['uuid'], (data) => {
-            if (!data.uuid) return;
+        chrome.storage.local.get(['uuid', 'linked'], (data) => {
+            if (!data.uuid || !data.linked) return;
             sendDeviceHeartbeat(data.uuid, true, false);
         });
-    } else if (message.action === "sse_otp") {
+    } else if (!isFromTab && message.action === "sse_otp") {
         // SSE fired a real OTP event — fetch it immediately
         chrome.storage.local.get(['uuid', 'aesKey'], (data) => {
             if (data.uuid && data.aesKey) fetchOtpImmediately(data.uuid, data.aesKey);
         });
-    } else if (message.action === "sse_device") {
+    } else if (!isFromTab && message.action === "sse_device") {
         chrome.storage.local.get(['uuid'], (data) => {
             if (data.uuid) {
                 fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`, { cache: 'no-store' })
@@ -359,11 +365,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     }).catch(() => {});
             }
         });
-    } else if (message.action === "capture_tab") {
-        chrome.tabs.captureVisibleTab(null, {format: 'png'}, (dataUrl) => {
-            sendResponse({ dataUrl });
-        });
-        return true; // Keep message channel open for async response
     }
 });
 
@@ -523,7 +524,8 @@ async function startListening(uuid, aesKeyBase64, force = false) {
     // If same uuid and already listening, don't tear down SSE unless forced
     if (isListening && !force && currentUuid === uuid) return;
 
-    isListening = false;
+    const myGeneration = ++pollGeneration;
+    if (pollTimerId) { clearTimeout(pollTimerId); pollTimerId = null; }
     isListening = true;
     if (currentUuid !== uuid) {
         lastHandledOtp = null;
@@ -584,8 +586,8 @@ async function startListening(uuid, aesKeyBase64, force = false) {
     let bgFetchFailures = 0;
 
     const pollLoop = async () => {
-        if (!isListening) {
-            setToolbarIcon('none');
+        if (!isListening || myGeneration !== pollGeneration) {
+            if (!isListening) setToolbarIcon('none');
             return;
         }
 
@@ -596,7 +598,18 @@ async function startListening(uuid, aesKeyBase64, force = false) {
 
             if (!statusData || !statusData.dateLinked || statusData.status === 'terminated') {
                 isListening = false;
-                setToolbarIcon('error');
+                pollGeneration++;
+                if (pollTimerId) { clearTimeout(pollTimerId); pollTimerId = null; }
+                const { appLanguage } = await chrome.storage.local.get(['appLanguage']).catch(() => ({}));
+                await chrome.storage.local.clear().catch(() => {});
+                await chrome.storage.local.set({ terminated: true, ...(appLanguage ? { appLanguage } : {}) }).catch(() => {});
+                chrome.offscreen.hasDocument().then(async has => {
+                    if (has) {
+                        await chrome.runtime.sendMessage({ target: 'offscreen', type: 'suppress-unload-inactive' }).catch(() => {});
+                        await chrome.offscreen.closeDocument().catch(() => {});
+                    }
+                }).catch(() => {});
+                setToolbarIcon('none');
                 chrome.runtime.sendMessage({ action: "device_terminated" }).catch(() => {});
                 return;
             }
@@ -636,8 +649,8 @@ async function startListening(uuid, aesKeyBase64, force = false) {
             }
         }
 
-        if (isListening) {
-            setTimeout(pollLoop, 30000); // 30s fallback poll only
+        if (isListening && myGeneration === pollGeneration) {
+            pollTimerId = setTimeout(pollLoop, 30000); // 30s fallback poll only
         }
     };
 
@@ -675,9 +688,9 @@ async function fetchOtpImmediately(uuid, aesKeyBase64, providedCryptoKey = null)
             lastHandledOtp = sig;
             lastHandledTime = now;
 
-            // Delete from Firebase FIRST — prevent duplicate delivery if SSE fires again before we finish
-            await fetch(otpsUrl, { method: 'DELETE' }).catch(() => {});
             await handleEncryptedOtp(otpData.iv, otpData.data, cryptoKey);
+            // Delete from Firebase AFTER decryption & delivery completes so transient errors don't drop OTPs
+            await fetch(otpsUrl, { method: 'DELETE' }).catch(() => {});
         }
     } catch(e) {
         // silent
@@ -771,7 +784,7 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
         if (matchedIndex !== -1) {
             const elapsed = now - recentList[matchedIndex].time;
             if (elapsed <= 2500) {
-                console.log(`[OTP Sync] Simultaneous burst of [hidden] from ${sender} suppressed (${elapsed}ms).`);
+                console.log(`[OTP Sync] Simultaneous burst suppressed (${elapsed}ms).`);
                 return;
             } else {
                 isResentDuplicate = true;
@@ -786,7 +799,8 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
 
         // parts[2] = timestamp
         // parts[3] = expiresAt timestamp in ms
-        const expiresAt = parts.length >= 4 ? parseInt(parts[3], 10) : (Date.now() + 10 * 60 * 1000);
+        const parsedExpiry = parts.length >= 4 ? parseInt(parts[3], 10) : NaN;
+        const expiresAt = Number.isFinite(parsedExpiry) ? parsedExpiry : (Date.now() + 10 * 60 * 1000);
 
         // parts[4] = targetUuid (optional device targeting)
         const targetUuid = parts.length >= 5 ? parts[4].trim() : null;
@@ -926,7 +940,11 @@ function showDesktopNotification(otpCode, sender, isDuplicate = false) {
 if (typeof chrome !== 'undefined' && chrome.notifications && chrome.notifications.onClicked) {
     chrome.notifications.onClicked.addListener((notifId) => {
         chrome.storage.local.get(['pendingToast', 'otpHistory'], (data) => {
-            const code = (data.pendingToast && data.pendingToast.otp) || (data.otpHistory && data.otpHistory[0] && data.otpHistory[0].otp);
+            const now = Date.now();
+            const ptValid = data.pendingToast && data.pendingToast.otp && (!data.pendingToast.showUntil || data.pendingToast.showUntil > now);
+            const histTop = data.otpHistory && data.otpHistory[0];
+            const histValid = histTop && histTop.otp && (!histTop.expiresAt || histTop.expiresAt > now);
+            const code = ptValid ? data.pendingToast.otp : (histValid ? histTop.otp : null);
             if (code) {
                 copyToClipboard(code);
             }

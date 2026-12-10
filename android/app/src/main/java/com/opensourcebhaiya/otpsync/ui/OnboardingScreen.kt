@@ -114,6 +114,14 @@ fun OnboardingScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var showError by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var showNotificationDisclosure by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+
+    androidx.compose.runtime.LaunchedEffect(showError) {
+        if (showError) {
+            kotlinx.coroutines.delay(4000)
+            showError = false
+        }
+    }
     
     val notificationAccessLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
@@ -297,11 +305,7 @@ fun OnboardingScreen(
                             contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
                             onResult = { _ ->
                                 canDrawOverlays = android.provider.Settings.canDrawOverlays(context)
-                                if (!canDrawOverlays) {
-                                    showError = true
-                                } else {
-                                    showError = false
-                                }
+                                showError = false
                             }
                         )
 
@@ -378,16 +382,7 @@ fun OnboardingScreen(
                                 onCheckedChange = { isChecked ->
                                     if (isChecked) {
                                         if (!isNotificationAccessGranted) {
-                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                                                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                                            } else {
-                                                try {
-                                                    val intent = Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
-                                                    context.startActivity(intent)
-                                                } catch (e: Exception) {
-                                                    android.util.Log.e("Onboarding", "Failed to open notification settings", e)
-                                                }
-                                            }
+                                            showNotificationDisclosure = true
                                         } else {
                                             settingsViewModel.setSyncEnabled(true)
                                         }
@@ -423,26 +418,23 @@ fun OnboardingScreen(
                                 onCheckedChange = { isChecked ->
                                     if (isChecked) {
                                         triedOverlay = true
-                                        val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
-                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M && !pm.isIgnoringBatteryOptimizations(context.packageName)) {
-                                            try {
-                                                val intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                                    data = android.net.Uri.parse("package:${context.packageName}")
-                                                }
-                                                batteryOptLauncher.launch(intent)
-                                            } catch (e: Exception) {
-                                                val intent = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${context.packageName}"))
-                                                overlayLauncher.launch(intent)
-                                            }
-                                        } else {
+                                        try {
                                             val intent = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${context.packageName}"))
                                             overlayLauncher.launch(intent)
+                                        } catch (e: Exception) {
+                                            try {
+                                                overlayLauncher.launch(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                                            } catch (e2: Exception) {
+                                                android.util.Log.e("Onboarding", "Failed to open overlay settings", e2)
+                                            }
                                         }
                                     } else {
-                                        // The user cannot programmatically revoke DrawOverlays.
-                                        // They have to go to settings.
-                                        val intent = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${context.packageName}"))
-                                        context.startActivity(intent)
+                                        try {
+                                            val intent = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${context.packageName}"))
+                                            context.startActivity(intent)
+                                        } catch (e: Exception) {
+                                            android.util.Log.e("Onboarding", "Failed to open overlay settings", e)
+                                        }
                                     }
                                 }
                             )
@@ -470,15 +462,19 @@ fun OnboardingScreen(
                                         if (isChecked) {
                                             smsPermissionLauncher.launch(arrayOf(android.Manifest.permission.RECEIVE_SMS, android.Manifest.permission.READ_SMS))
                                         } else {
-                                            val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
-                                            context.startActivity(intent)
+                                            try {
+                                                val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
+                                                context.startActivity(intent)
+                                            } catch (e: Exception) {
+                                                android.util.Log.e("Onboarding", "Failed to open app details", e)
+                                            }
                                         }
                                     }
                                 )
                             }
                         }
                         
-                        val isAllPermissionsGranted = isNotificationAccessGranted && canDrawOverlays && (!isSmsDeclaredInManifest || isSmsPermissionGranted)
+                        val isAllPermissionsGranted = isNotificationAccessGranted && (!isSmsDeclaredInManifest || isSmsPermissionGranted)
 
                         val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
                         androidx.compose.runtime.LaunchedEffect(isAllPermissionsGranted) {
@@ -564,6 +560,7 @@ fun OnboardingScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color(0xFFE53935))
+                    .clickable { showError = false }
                     .padding(16.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -575,6 +572,56 @@ fun OnboardingScreen(
                     fontSize = 14.sp
                 )
             }
+        }
+
+        if (showNotificationDisclosure) {
+            AlertDialog(
+                onDismissRequest = { showNotificationDisclosure = false },
+                title = { Text("Notification Access Disclosure", fontWeight = FontWeight.Bold, color = TextPrimary) },
+                text = {
+                    Column {
+                        Text(
+                            "OTP Sync reads incoming notification titles and message text strictly on your device to detect verification codes (OTPs).\n\n" +
+                                "• Non-OTP notifications are ignored locally and never stored.\n" +
+                                "• When linked, detected OTPs are end-to-end encrypted (AES-256-GCM) with your paired PC key before syncing for auto-expiry (30s).\n" +
+                                "• You can revoke this access at any time in Android Settings.",
+                            color = TextSecondary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        TextButton(
+                            onClick = {
+                                try {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.opensourcebhaiya.com/legal/terms-of-service#s9")))
+                                } catch (_: Exception) {}
+                            },
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Text("Read Privacy Policy & Terms", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showNotificationDisclosure = false
+                            try {
+                                notificationAccessLauncher.launch(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+                            } catch (e: Exception) {
+                                android.util.Log.e("Onboarding", "Failed to open notification settings", e)
+                            }
+                        }
+                    ) {
+                        Text("Continue")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showNotificationDisclosure = false }) {
+                        Text("Cancel", color = TextSecondary)
+                    }
+                },
+                containerColor = MaterialTheme.colorScheme.surface
+            )
         }
     }
 }

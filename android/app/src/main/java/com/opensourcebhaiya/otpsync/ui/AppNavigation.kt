@@ -288,7 +288,7 @@ fun AppNavigation(
                         Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(64.dp))
                         Spacer(modifier = Modifier.height(16.dp))
                         Text(
-                            text = "Welcome to MailSync!",
+                            text = "Welcome to OTP Sync!",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -331,17 +331,22 @@ fun AppNavigation(
                         if (isMailSync) {
                             try {
                                 val uri = android.net.Uri.parse(qrContent)
-                                val uuid = uri.getQueryParameter("uuid") ?: ""
-                                val pcName = uri.getQueryParameter("name") ?: "PC"
-                                val browser = uri.getQueryParameter("browser") ?: "Browser"
-                                val keyBase64 = uri.getQueryParameter("key") ?: ""
+                                val uuid = uri.getQueryParameter("uuid")?.trim() ?: ""
+                                val pcName = (uri.getQueryParameter("name")?.trim()?.ifBlank { "PC" } ?: "PC").take(60)
+                                val browser = (uri.getQueryParameter("browser")?.trim()?.ifBlank { "Browser" } ?: "Browser").take(40)
+                                val keyBase64 = uri.getQueryParameter("key")?.trim() ?: ""
 
-                                if (uuid.isNotEmpty() && keyBase64.isNotEmpty()) {
+                                val uuidValid = Regex("^[a-zA-Z0-9_-]{10,64}$").matches(uuid)
+                                val decodedKeyLen = try {
+                                    android.util.Base64.decode(keyBase64, android.util.Base64.DEFAULT).size
+                                } catch (_: Exception) { -1 }
+
+                                if (uuidValid && decodedKeyLen in listOf(16, 24, 32)) {
                                     val dateLinked = java.text.SimpleDateFormat("MMM dd 'at' h:mm a", java.util.Locale.getDefault()).format(java.util.Date())
                                     settingsViewModel.linkDevice(uuid, keyBase64, pcName, browser, dateLinked)
                                     android.widget.Toast.makeText(context, "✅ PC Linked Successfully!", android.widget.Toast.LENGTH_SHORT).show()
                                 } else {
-                                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Invalid MailSync QR Code", android.widget.Toast.LENGTH_SHORT)
+                                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Invalid OTP Sync QR Code", android.widget.Toast.LENGTH_SHORT)
                                 }
                             } catch (e: Exception) {
                                 com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Error parsing QR Code", android.widget.Toast.LENGTH_SHORT)
@@ -467,6 +472,14 @@ fun SplashScreen(
         )
     )
 
+    var hasNavigated by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val triggerTimeout = {
+        if (!hasNavigated) {
+            hasNavigated = true
+            onTimeout()
+        }
+    }
+
     LaunchedEffect(key1 = true) {
         startAnimation = true
         val minDelay = 1000L // Exactly 1.0s branded intro
@@ -477,13 +490,13 @@ fun SplashScreen(
         while (!isReady && (System.currentTimeMillis() - startTime) < 1500L) {
             kotlinx.coroutines.delay(100)
         }
-        onTimeout()
+        triggerTimeout()
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .clickable { onTimeout() }
+            .clickable { triggerTimeout() }
             .background(com.opensourcebhaiya.otpsync.ui.theme.DarkBackground),
         contentAlignment = Alignment.Center
     ) {

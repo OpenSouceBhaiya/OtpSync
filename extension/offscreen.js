@@ -2,6 +2,8 @@ let otpSse = null;
 let deviceSse = null;
 let currentUuid = null;
 let heartbeatInterval = null;
+let otpReconnectTimer = null;
+let deviceReconnectTimer = null;
 let suppressUnloadInactive = false;
 
 function startHeartbeatLoop(uuid) {
@@ -25,31 +27,25 @@ function startHeartbeatLoop(uuid) {
     heartbeatInterval = setInterval(pulse, 8000); // Ultra-fast 8s server-timestamped heartbeat pulse
 }
 
-// Immediately notify Firebase when offscreen / Chrome genuinely closes (not on internal restarts)
-window.addEventListener('beforeunload', () => {
+// Notify Firebase cleanly via fetch keepalive PATCH (unlike sendBeacon which forces POST and corrupts keys!)
+function notifyUnloadInactive() {
     if (currentUuid && !suppressUnloadInactive) {
         try {
-            navigator.sendBeacon(
-                `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${currentUuid}/status.json`,
-                JSON.stringify("inactive")
-            );
+            fetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${currentUuid}.json`, {
+                method: 'PATCH',
+                keepalive: true,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ status: "inactive" })
+            }).catch(() => {});
         } catch (_) {}
     }
-});
+}
 
-window.addEventListener('pagehide', () => {
-    if (currentUuid && !suppressUnloadInactive) {
-        try {
-            navigator.sendBeacon(
-                `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${currentUuid}/status.json`,
-                JSON.stringify("inactive")
-            );
-        } catch (_) {}
-    }
-});
+window.addEventListener('beforeunload', notifyUnloadInactive);
+window.addEventListener('pagehide', notifyUnloadInactive);
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.target !== 'offscreen') {
+    if (!sender || sender.id !== chrome.runtime.id || sender.tab || !message || message.target !== 'offscreen') {
         return false;
     }
 
@@ -60,17 +56,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (message.type === 'ping-sse') {
-        const isAlive = (otpSse && otpSse.readyState !== EventSource.CLOSED) || (deviceSse && deviceSse.readyState !== EventSource.CLOSED);
+        const isAlive = Boolean(otpSse && otpSse.readyState !== EventSource.CLOSED && deviceSse && deviceSse.readyState !== EventSource.CLOSED);
         sendResponse({ alive: isAlive });
         return true;
     }
 
     if (message.type === 'start-sse') {
         const uuid = message.uuid;
+        if (!uuid || !/^[a-zA-Z0-9_-]{10,64}$/.test(uuid)) {
+            sendResponse({ success: false });
+            return true;
+        }
+        currentUuid = uuid;
+        if (otpReconnectTimer) { clearTimeout(otpReconnectTimer); otpReconnectTimer = null; }
+        if (deviceReconnectTimer) { clearTimeout(deviceReconnectTimer); deviceReconnectTimer = null; }
+
         const otpUrl = `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/otps/${uuid}.json`;
         const deviceUrl = `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`;
 
         function setupOtp() {
+            if (currentUuid !== uuid) return;
+            if (otpReconnectTimer) { clearTimeout(otpReconnectTimer); otpReconnectTimer = null; }
             if (otpSse) {
                 try { otpSse.close(); } catch(_) {}
                 otpSse = null;
@@ -107,12 +113,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 if (otpSse && otpSse.readyState === EventSource.CLOSED) {
                     try { otpSse.close(); } catch(_) {}
                     otpSse = null;
-                    setTimeout(setupOtp, 2500);
+                    if (!otpReconnectTimer) {
+                        otpReconnectTimer = setTimeout(setupOtp, 2500);
+                    }
                 }
             };
         }
 
         function setupDevice() {
+            if (currentUuid !== uuid) return;
+            if (deviceReconnectTimer) { clearTimeout(deviceReconnectTimer); deviceReconnectTimer = null; }
             if (deviceSse) {
                 try { deviceSse.close(); } catch(_) {}
                 deviceSse = null;
@@ -121,9 +131,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             let deviceSseReady = false;
             const handleDeviceSseEvent = (rawData) => {
                 if (!rawData) return;
+                let shouldNotifyBg = false;
                 try {
                     const parsed = JSON.parse(rawData);
-                    if (parsed && (parsed.livePeep || (parsed.data && parsed.data.livePeep))) {
+                    const payload = parsed ? parsed.data : undefined;
+                    if (parsed && (parsed.livePeep || (payload && payload.livePeep))) {
                         fetch(deviceUrl, {
                             method: 'PATCH',
                             headers: { 'Content-Type': 'application/json' },
@@ -134,8 +146,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                             })
                         }).catch(() => {});
                     }
+                    const path = parsed && parsed.path ? parsed.path : '/';
+                    if (payload === null || path === '/syncEnabled' || path === '/language' || path === '/accountName' || path === '/app_error' || path === '/dateLinked') {
+                        shouldNotifyBg = true;
+                    } else if (path === '/status') {
+                        shouldNotifyBg = payload !== 'active';
+                    } else if (path === '/' && payload && typeof payload === 'object') {
+                        const importantKeys = ['syncEnabled', 'language', 'accountName', 'app_error', 'dateLinked'];
+                        if (importantKeys.some(k => k in payload) || ('status' in payload && payload.status !== 'active')) {
+                            shouldNotifyBg = true;
+                        }
+                    }
                 } catch (_) {}
-                notifyBg('sse_device');
+                if (shouldNotifyBg) {
+                    notifyBg('sse_device');
+                }
             };
 
             deviceSse.addEventListener('put', (e) => {
@@ -149,7 +174,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 if (deviceSse && deviceSse.readyState === EventSource.CLOSED) {
                     try { deviceSse.close(); } catch(_) {}
                     deviceSse = null;
-                    setTimeout(setupDevice, 2500);
+                    if (!deviceReconnectTimer) {
+                        deviceReconnectTimer = setTimeout(setupDevice, 2500);
+                    }
                 }
             };
         }

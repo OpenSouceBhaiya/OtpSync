@@ -24,20 +24,38 @@ class OtpNotificationListenerService : NotificationListenerService() {
     private var connectedListener: com.google.firebase.database.ValueEventListener? = null
     private var smsObserver: android.database.ContentObserver? = null
     private var loggedMissingReadSms = false
+    private val processedSmsIds = java.util.Collections.synchronizedSet(object : LinkedHashSet<Long>() {
+        override fun add(element: Long): Boolean {
+            if (size >= 64) {
+                val it = iterator()
+                if (it.hasNext()) { it.next(); it.remove() }
+            }
+            return super.add(element)
+        }
+    })
 
     override fun onCreate() {
         super.onCreate()
-        settingsManager = SettingsManager(this)
+        settingsManager = SettingsManager(applicationContext ?: this)
         Log.d("OtpNotification", "Notification Listener Service Created")
-        registerSmsObserver()
+        if (com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS) {
+            registerSmsObserver()
+        }
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
         Log.d("OtpNotification", "Notification Listener Connected")
-        registerSmsObserver()
-        connectedListener = com.google.firebase.database.FirebaseDatabase.getInstance().getReference(".info/connected")
-            .addValueEventListener(object : com.google.firebase.database.ValueEventListener {
+        if (com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS) {
+            registerSmsObserver()
+        }
+        connectedListener?.let { prev ->
+            try {
+                com.google.firebase.database.FirebaseDatabase.getInstance().getReference(".info/connected").removeEventListener(prev)
+            } catch (_: Exception) {}
+            connectedListener = null
+        }
+        val listener = object : com.google.firebase.database.ValueEventListener {
                 override fun onDataChange(snapshot: com.google.firebase.database.DataSnapshot) {
                     try {
                         val connected = snapshot.safeBoolean()
@@ -56,24 +74,36 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     }
                 }
                 override fun onCancelled(error: com.google.firebase.database.DatabaseError) {}
-            })
+            }
+        connectedListener = com.google.firebase.database.FirebaseDatabase.getInstance().getReference(".info/connected")
+            .addValueEventListener(listener)
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         connectedListener?.let {
-            com.google.firebase.database.FirebaseDatabase.getInstance().getReference(".info/connected").removeEventListener(it)
+            try {
+                com.google.firebase.database.FirebaseDatabase.getInstance().getReference(".info/connected").removeEventListener(it)
+            } catch (_: Exception) {}
+            connectedListener = null
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         unregisterSmsObserver()
+        connectedListener?.let {
+            try {
+                com.google.firebase.database.FirebaseDatabase.getInstance().getReference(".info/connected").removeEventListener(it)
+            } catch (_: Exception) {}
+            connectedListener = null
+        }
         serviceJob.cancel()
         Log.d("OtpNotification", "Notification Listener Service Destroyed")
     }
 
     private fun registerSmsObserver() {
+        if (!com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS) return
         if (smsObserver != null) return
         if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             if (!loggedMissingReadSms) {
@@ -119,7 +149,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        if (smsObserver == null) {
+        if (com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS && smsObserver == null) {
             registerSmsObserver()
         }
         if (sbn == null) return
@@ -131,7 +161,8 @@ class OtpNotificationListenerService : NotificationListenerService() {
         if (packageName in systemPackages) return
 
         // Ignore ongoing background service / progress notifications (downloads, media players, persistent status bars)
-        val notification = sbn.notification
+        val notification = sbn.notification ?: return
+        val extras = notification.extras ?: return
         val isOngoingOrProgress = (notification.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE)) != 0 ||
             notification.category == Notification.CATEGORY_PROGRESS
         if (isOngoingOrProgress) return
@@ -152,7 +183,6 @@ class OtpNotificationListenerService : NotificationListenerService() {
             com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "onNotificationPosted: Pkg $packageName skipped because sync engine is disabled in settings.")
             return
         }
-        val extras = sbn.notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
             ?: ""
@@ -256,7 +286,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
         if (fullText.isBlank() && title.isBlank()) return
 
         val isTruecaller = lowerPkg.contains("truecaller")
-        val isSmsApp = !isTruecaller && (lowerPkg.contains("messaging") || lowerPkg.contains("mms") ||
+        val isSmsApp = !isTruecaller && !lowerPkg.contains("securesms") && (lowerPkg.contains("messaging") || lowerPkg.contains("mms") ||
             lowerPkg.contains("sms") || lowerPkg.contains("telephony") || lowerPkg.contains("message"))
 
         // Snapshot immutable strings and offload extraction/DB/network off the Main Thread immediately
@@ -373,10 +403,11 @@ class OtpNotificationListenerService : NotificationListenerService() {
 
                 if (extractedOtp != null) {
                     val safeResolvedSender = com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(resolvedSender)
+                    val safeChannelLog = com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(finalAccountName)
                     Log.d("OtpNotification", "Found OTP of length ${extractedOtp.code.length} from $packageName (Sender: $safeResolvedSender)")
                     com.opensourcebhaiya.otpsync.utils.FileLogger.log(
                         this@OtpNotificationListenerService,
-                        "[NOTIF_SUCCESS] Extracted OTP (Length: ${extractedOtp.code.length}) from $packageName (Sender: $safeResolvedSender, Channel: $finalAccountName)"
+                        "[NOTIF_SUCCESS] Extracted OTP (Length: ${extractedOtp.code.length}) from $packageName (Sender: $safeResolvedSender, Channel: $safeChannelLog)"
                     )
                     handleExtractedOtp(extractedOtp, resolvedSender, finalAccountName, packageName, capturedFullText)
                 } else {
@@ -385,7 +416,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
                         com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "REDACTION DETECTED! OS blocked notification content (Android 15+ restricted). Pkg: $packageName")
                     }
                     com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "[NOTIF_FAIL] No OTP recognized in notification from $packageName (length: ${capturedFullText.length})")
-                    if (isSmsApp) {
+                    if (isSmsApp && com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS) {
                         trySmsInboxFallback(packageName, delayMs = if (isRedacted) 1000 else 500)
                     }
                 }
@@ -397,6 +428,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
     }
 
     private fun trySmsInboxFallback(sourcePkg: String, delayMs: Long = 500) {
+        if (!com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS) return
         if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             return
         }
@@ -413,42 +445,48 @@ class OtpNotificationListenerService : NotificationListenerService() {
     }
 
     private fun querySmsInboxForOtp(sourcePkg: String): Boolean {
+        if (!com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS) return false
         try {
-            val uris = listOf(
-                android.provider.Telephony.Sms.Inbox.CONTENT_URI,
-                android.net.Uri.parse("content://sms/inbox"),
-                android.net.Uri.parse("content://sms")
-            )
             val currentT = System.currentTimeMillis()
-            for (uri in uris) {
-                val selection = if (uri.toString().endsWith("/sms")) "type = 1" else null
-                val cursor = contentResolver.query(
-                    uri,
-                    arrayOf("address", "body", "date"),
-                    selection,
-                    null,
-                    "date DESC LIMIT 8"
-                )
-                cursor?.use { c ->
-                    while (c.moveToNext()) {
-                        val address = c.getString(c.getColumnIndexOrThrow("address")) ?: ""
-                        val body = c.getString(c.getColumnIndexOrThrow("body")) ?: ""
-                        val date = c.getLong(c.getColumnIndexOrThrow("date"))
-                        
-                        com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "Fallback check [$uri]: ${com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(address)} - ${currentT - date}ms ago")
-                        
-                        if (kotlin.math.abs(currentT - date) < 600_000L) { // Consider SMS received in the last 10 minutes (resilient to carrier clock skew)
-                            val fallbackOtp = OtpExtractor.extractOtp(this@OtpNotificationListenerService, address, body, null, date)
-                            if (fallbackOtp != null) {
-                                com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "Success! Instant fallback extracted SMS OTP (length: ${fallbackOtp.code.length}) from ${com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(address)}")
-                                handleExtractedOtp(fallbackOtp, address, "SMS", sourcePkg, body)
-                                return true
-                            }
+            val windowMs = if (sourcePkg == "sms_observer") 90_000L else 120_000L
+            val cursor = contentResolver.query(
+                android.provider.Telephony.Sms.Inbox.CONTENT_URI,
+                arrayOf("_id", "address", "body", "date"),
+                null,
+                null,
+                "date DESC"
+            )
+            var checkedRows = 0
+            cursor?.use { c ->
+                val idIdx = c.getColumnIndex("_id")
+                val addrIdx = c.getColumnIndex("address")
+                val bodyIdx = c.getColumnIndex("body")
+                val dateIdx = c.getColumnIndex("date")
+                while (c.moveToNext() && checkedRows < 8) {
+                    checkedRows++
+                    val msgId = if (idIdx >= 0) c.getLong(idIdx) else -1L
+                    if (msgId >= 0L && processedSmsIds.contains(msgId)) continue
+
+                    val address = (if (addrIdx >= 0) c.getString(addrIdx) else null) ?: ""
+                    val body = (if (bodyIdx >= 0) c.getString(bodyIdx) else null) ?: ""
+                    val date = if (dateIdx >= 0) c.getLong(dateIdx) else 0L
+
+                    if (kotlin.math.abs(currentT - date) < windowMs) {
+                        val fallbackOtp = OtpExtractor.extractOtp(this@OtpNotificationListenerService, address, body, null, date)
+                        if (msgId >= 0L) processedSmsIds.add(msgId)
+                        if (fallbackOtp != null) {
+                            com.opensourcebhaiya.otpsync.utils.FileLogger.log(
+                                this@OtpNotificationListenerService,
+                                "Success! Instant fallback extracted SMS OTP (length: ${fallbackOtp.code.length}) from ${com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(address)}"
+                            )
+                            handleExtractedOtp(fallbackOtp, address, "SMS", sourcePkg, body)
+                            return true
                         }
+                    } else {
+                        break // Sorted by date DESC; older rows are outside window
                     }
                 }
             }
-            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "Fallback check finished without finding OTP.")
         } catch (e: Exception) {
             com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "Instant fallback failed: ${e.message}")
         }
@@ -525,34 +563,31 @@ class OtpNotificationListenerService : NotificationListenerService() {
             Log.d("OtpNotification", "Re-sent identical OTP [hidden] from $safeSender detected.")
         }
 
-        // 1. INSTANT Clipboard Copy (Sub-millisecond execution, zero DB delay!)
+        // 1. INSTANT Clipboard Copy (or tap-to-copy notification fallback if overlay is disabled on Android 10+)
         if (settingsManager.isClipboardCopyEnabled()) {
-            try {
-                val intent = android.content.Intent(this@OtpNotificationListenerService, com.opensourcebhaiya.otpsync.ui.TransparentClipboardActivity::class.java).apply {
-                    putExtra("EXTRA_OTP_CODE", otpCode)
-                    putExtra("EXTRA_IS_DUPLICATE", isResentDuplicate)
-                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK or android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION)
-                }
-                startActivity(intent)
-            } catch (e: Exception) {
-                Log.e("OtpNotification", "Clipboard activity launch failed", e)
-            }
+            com.opensourcebhaiya.otpsync.utils.ToastManager.deliverOtpToClipboard(
+                this@OtpNotificationListenerService,
+                otpCode,
+                isResentDuplicate,
+                senderName
+            )
         }
 
         // 2. INSTANT Room Database Insertion & Firebase Cloud Broadcast
         val defaultExpiry = System.currentTimeMillis() + 10 * 60 * 1000L
         val validExpiry = extractedOtp.expiresAt?.takeIf { it > System.currentTimeMillis() + 30_000L } ?: defaultExpiry
 
-        val powerManager = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-        val wakeLock = powerManager?.newWakeLock(
-            android.os.PowerManager.PARTIAL_WAKE_LOCK,
-            "OtpSync:NotifListener"
-        )?.apply {
-            setReferenceCounted(false)
-            acquire(15_000L)
-        }
-
         scope.launch {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            val wakeLock = try {
+                powerManager?.newWakeLock(
+                    android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                    "OtpSync:NotifListener"
+                )?.apply {
+                    setReferenceCounted(false)
+                    acquire(15_000L)
+                }
+            } catch (_: Exception) { null }
             try {
                 val db = AppDatabase.getDatabase(this@OtpNotificationListenerService)
 

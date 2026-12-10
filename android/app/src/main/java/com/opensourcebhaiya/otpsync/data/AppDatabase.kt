@@ -25,33 +25,52 @@ abstract class AppDatabase : RoomDatabase() {
         }
 
         fun getDatabase(context: Context): AppDatabase {
+            val appContext = context.applicationContext ?: context
             return INSTANCE ?: synchronized(this) {
+                INSTANCE?.let { return@synchronized it }
+
                 // Initialize SQLCipher libraries
-                net.sqlcipher.database.SQLiteDatabase.loadLibs(context.applicationContext)
-                
-                // Use a securely generated key (we can reuse the EncryptedSharedPreferences key approach or a secure random key)
-                // For simplicity and to prevent data loss on every reboot, we need a persistent key.
-                // We'll generate/retrieve it from EncryptedSharedPreferences securely.
-                val prefs = androidx.security.crypto.EncryptedSharedPreferences.create(
-                    context,
-                    "db_secure_prefs",
-                    androidx.security.crypto.MasterKey.Builder(context)
+                net.sqlcipher.database.SQLiteDatabase.loadLibs(appContext)
+
+                val prefs = try {
+                    val masterKey = androidx.security.crypto.MasterKey.Builder(appContext)
                         .setKeyScheme(androidx.security.crypto.MasterKey.KeyScheme.AES256_GCM)
-                        .build(),
-                    androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                    androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                )
-                
+                        .build()
+                    try {
+                        androidx.security.crypto.EncryptedSharedPreferences.create(
+                            appContext,
+                            "db_secure_prefs",
+                            masterKey,
+                            androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                            androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                        )
+                    } catch (_: Exception) {
+                        // Keystore/Tink corruption: wipe both corrupt prefs and unreadable encrypted DB file
+                        appContext.getSharedPreferences("db_secure_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+                        appContext.deleteDatabase("otp_syncer_database")
+                        androidx.security.crypto.EncryptedSharedPreferences.create(
+                            appContext,
+                            "db_secure_prefs",
+                            masterKey,
+                            androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                            androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                        )
+                    }
+                } catch (_: Exception) {
+                    appContext.getSharedPreferences("db_secure_prefs_fallback", Context.MODE_PRIVATE)
+                }
+
                 var dbPassphrase = prefs.getString("db_passphrase", null)
                 if (dbPassphrase == null) {
                     dbPassphrase = java.util.UUID.randomUUID().toString() + java.util.UUID.randomUUID().toString()
-                    prefs.edit().putString("db_passphrase", dbPassphrase).apply()
+                    // Commit synchronously before SQLCipher opens/creates the DB file so key is never lost on early exit
+                    prefs.edit().putString("db_passphrase", dbPassphrase).commit()
                 }
-                
-                val supportFactory = net.sqlcipher.database.SupportFactory(dbPassphrase.toByteArray())
+
+                val supportFactory = net.sqlcipher.database.SupportFactory(dbPassphrase.toByteArray(Charsets.UTF_8))
 
                 val instance = Room.databaseBuilder(
-                    context.applicationContext,
+                    appContext,
                     AppDatabase::class.java,
                     "otp_syncer_database"
                 )

@@ -3,7 +3,7 @@
 # ── Project Data Models & Room Entities ──
 -keep class com.opensourcebhaiya.otpsync.data.** { *; }
 -keep class com.opensourcebhaiya.otpsync.ui.LinkedDevice { *; }
--keep class com.opensourcebhaiya.otpsync.ui.OtpEntity { *; }
+-keep class com.opensourcebhaiya.otpsync.data.OtpEntity { *; }
 -keepclassmembers class com.opensourcebhaiya.otpsync.** {
     @androidx.room.* <fields>;
     @androidx.room.* <methods>;

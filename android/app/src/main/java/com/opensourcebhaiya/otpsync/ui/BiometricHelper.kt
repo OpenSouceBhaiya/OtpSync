@@ -1,7 +1,6 @@
 package com.opensourcebhaiya.otpsync.ui
 
-import android.content.Context
-import android.widget.Toast
+import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -9,11 +8,21 @@ import androidx.fragment.app.FragmentActivity
 
 class BiometricHelper(private val activity: FragmentActivity) {
 
+    private fun allowedAuthenticators(): Int {
+        // BIOMETRIC_STRONG | DEVICE_CREDENTIAL is unsupported below Android 11 (API 30) and throws on API 28-29
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        } else {
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        }
+    }
+
     fun authenticate(onSuccess: () -> Unit, onError: (String) -> Unit) {
+        val authenticators = allowedAuthenticators()
         val biometricManager = BiometricManager.from(activity)
-        when (biometricManager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)) {
+        when (biometricManager.canAuthenticate(authenticators)) {
             BiometricManager.BIOMETRIC_SUCCESS -> {
-                showBiometricPrompt(onSuccess, onError)
+                showBiometricPrompt(authenticators, onSuccess, onError)
             }
             BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> {
                 onError("No biometric features available on this device.")
@@ -25,12 +34,12 @@ class BiometricHelper(private val activity: FragmentActivity) {
                 onError("No biometrics enrolled. Please setup screen lock/fingerprint in Android Settings.")
             }
             else -> {
-                onError("Biometric authentication failed.")
+                onError("Biometric authentication unavailable on this device.")
             }
         }
     }
 
-    private fun showBiometricPrompt(onSuccess: () -> Unit, onError: (String) -> Unit) {
+    private fun showBiometricPrompt(authenticators: Int, onSuccess: () -> Unit, onError: (String) -> Unit) {
         val executor = ContextCompat.getMainExecutor(activity)
         val biometricPrompt = BiometricPrompt(activity, executor,
             object : BiometricPrompt.AuthenticationCallback() {
@@ -43,20 +52,18 @@ class BiometricHelper(private val activity: FragmentActivity) {
                     super.onAuthenticationSucceeded(result)
                     onSuccess()
                 }
-
-                override fun onAuthenticationFailed() {
-                    super.onAuthenticationFailed()
-                    // Usually this just shows a visual error on the prompt itself, 
-                    // no need to bubble it up unless we want to fail out completely.
-                }
             })
 
-        val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock MailSync")
-            .setSubtitle("Confirm your screen lock to proceed")
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-            .build()
+        try {
+            val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Unlock OTP Sync")
+                .setSubtitle("Confirm your screen lock to proceed")
+                .setAllowedAuthenticators(authenticators)
+                .build()
 
-        biometricPrompt.authenticate(promptInfo)
+            biometricPrompt.authenticate(promptInfo)
+        } catch (e: Exception) {
+            onError(e.message ?: "Biometric prompt could not start.")
+        }
     }
 }

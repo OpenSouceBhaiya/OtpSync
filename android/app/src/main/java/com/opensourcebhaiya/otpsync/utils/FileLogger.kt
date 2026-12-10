@@ -30,20 +30,28 @@ object FileLogger {
         Thread(runnable, "OtpSync-FileLogger").apply { isDaemon = true }
     }
 
-    var lastSmsEvent: String? = null
+    @Volatile var lastSmsEvent: String? = null
         private set
-    var lastNotificationEvent: String? = null
+    @Volatile var lastNotificationEvent: String? = null
         private set
-    var lastExtractorEvent: String? = null
+    @Volatile var lastExtractorEvent: String? = null
         private set
-    var lastErrorEvent: String? = null
+    @Volatile var lastErrorEvent: String? = null
         private set
 
     fun maskSender(sender: String): String {
-        return if (sender.count { it.isDigit() } >= 6) {
-            "***" + sender.takeLast(3)
+        val trimmed = sender.trim()
+        if (trimmed.contains("@")) {
+            val atIdx = trimmed.indexOf('@')
+            val local = trimmed.substring(0, atIdx)
+            val domainAndSuffix = trimmed.substring(atIdx + 1)
+            val maskedLocal = if (local.length <= 2) "${local.take(1)}***" else "${local.take(2)}***"
+            return "$maskedLocal@$domainAndSuffix"
+        }
+        return if (trimmed.count { it.isDigit() } >= 6) {
+            "***" + trimmed.takeLast(3)
         } else {
-            sender
+            trimmed
         }
     }
 
@@ -109,6 +117,17 @@ object FileLogger {
             message
         }
         log(context, "[ERROR][$tag] $errStr")
+    }
+
+    /**
+     * Synchronous error logging for fatal uncaught exception handlers so the log is
+     * guaranteed flushed to disk before the OS terminates the crashed process.
+     */
+    fun logErrorSync(context: Context?, tag: String, message: String, throwable: Throwable? = null) {
+        logError(context, tag, message, throwable)
+        if (context != null) {
+            flushDiskWrites()
+        }
     }
 
     fun logError(context: Context?, message: String, throwable: Throwable? = null) {

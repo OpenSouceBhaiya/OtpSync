@@ -212,4 +212,44 @@ class OtpTargetRouterTest {
         assertFalse(c.isSystemActive)
         assertTrue(OtpTargetRouter.selectTargets(listOf(c), now, isPhoneInteractive = false).isEmpty())
     }
+
+    @Test
+    fun commonStopwordsNeverMatchRandomFocusedTabs() {
+        val randomTabPc = activePc(
+            activeDomain = "theverge.com",
+            activeTitle = "Not All News Can Pay Now",
+            isFocused = true,
+            lastActive = now - 5_000L
+        )
+        val tokens = OtpTargetRouter.extractBrandTokens("VM-AXIS", "Do not share the code to pay 123456")
+        val candidate = OtpTargetRouter.evaluateCandidate(randomTabPc, now, tokens)
+        assertFalse(candidate.hasForegroundMatch)
+        assertTrue(OtpTargetRouter.selectTargets(listOf(candidate), now, isPhoneInteractive = true).isEmpty())
+    }
+
+    @Test
+    fun phoneInteractiveFallsBackToExplicitIntentOnSecondPcWhenFirstPcIsStale() {
+        val staleMatchPc = activePc(
+            uuid = "pc-stale",
+            loginActive = true,
+            loginTs = now - 70_000L,
+            loginHost = "amazon.in",
+            activeDomain = "amazon.in",
+            lastActive = now - 75_000L,
+            isFocused = false
+        )
+        val activeIntentPc = activePc(
+            uuid = "pc-intent",
+            intentActive = true,
+            intentTs = now - 5_000L,
+            intentHost = "accounts.google.com",
+            lastActive = now - 5_000L,
+            isFocused = true
+        )
+        val tokens = OtpTargetRouter.extractBrandTokens("AMZN", "Amazon OTP is 492018")
+        val c1 = OtpTargetRouter.evaluateCandidate(staleMatchPc, now, tokens)
+        val c2 = OtpTargetRouter.evaluateCandidate(activeIntentPc, now, tokens)
+        val selected = OtpTargetRouter.selectTargets(listOf(c1, c2), now, isPhoneInteractive = true)
+        assertEquals(listOf("pc-intent"), selected.map { it.uuid })
+    }
 }

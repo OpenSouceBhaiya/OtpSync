@@ -93,6 +93,8 @@ class SettingsViewModel(
     val hasSeenOnboarding: StateFlow<Boolean> = _hasSeenOnboarding.asStateFlow()
 
     private val deviceListeners = mutableMapOf<String, com.google.firebase.database.ValueEventListener>()
+    private val cachedLastSeenMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val cachedRemoteStatus = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private val prefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sharedPreferences, key ->
         if (key == "revoked_accounts") {
@@ -107,29 +109,28 @@ class SettingsViewModel(
         checkForegroundServiceStatePublic()
         updateFirebaseAccountName()
 
-        // Real-time offline ticker: every 4 seconds, verify if any device heartbeat stopped
+        // Local deadline ticker: check cached heartbeat timestamps every 4s without redundant Firebase get() traffic
         viewModelScope.launch {
-            while (isActive) {
+            while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) {
                 kotlinx.coroutines.delay(4000)
                 val currentDevices = settingsManager.getLinkedDevicesMetadata()
                 val nowTime = FirebaseManager.getServerNow()
+                var changed = false
                 for (dev in currentDevices) {
                     val uuid = dev.id
-                    try {
-                        val snapshot = firebaseManager.devicesRef.child(uuid).get().await()
-                        if (snapshot.exists()) {
-                            val ls = snapshot.child("lastSeen").safeLong()
-                            val st = snapshot.child("status").safeString() ?: "active"
-                            val isAlive = com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(
-                                nowTime, ls, FirebaseManager.PC_ONLINE_THRESHOLD_MS
-                            ) && st == "active"
-                            val calculatedStatus = if (st == "terminated") "terminated" else if (isAlive) "active" else "inactive"
-                            if (dev.status != calculatedStatus) {
-                                settingsManager.updateLinkedDeviceStatus(uuid, calculatedStatus)
-                                refreshLinkedDevices()
-                            }
-                        }
-                    } catch (_: Exception) {}
+                    val lastSeen = cachedLastSeenMs[uuid] ?: continue
+                    val remoteSt = cachedRemoteStatus[uuid] ?: dev.status
+                    val isAlive = com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(
+                        nowTime, lastSeen, FirebaseManager.PC_ONLINE_THRESHOLD_MS
+                    ) && remoteSt == "active"
+                    val calculatedStatus = if (remoteSt == "terminated") "terminated" else if (isAlive) "active" else "inactive"
+                    if (dev.status != calculatedStatus) {
+                        settingsManager.updateLinkedDeviceStatus(uuid, calculatedStatus)
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    refreshLinkedDevices()
                 }
             }
         }
@@ -141,6 +142,11 @@ class SettingsViewModel(
     private fun handleDeviceSnapshot(uuid: String, snapshot: com.google.firebase.database.DataSnapshot) {
         try {
             if (!snapshot.exists()) {
+                cachedLastSeenMs.remove(uuid)
+                cachedRemoteStatus.remove(uuid)
+                deviceListeners.remove(uuid)?.let { listener ->
+                    firebaseManager.devicesRef.child(uuid).removeEventListener(listener)
+                }
                 settingsManager.removeLinkedDeviceKey(uuid)
                 refreshLinkedDevices()
                 checkForegroundServiceStatePublic()
@@ -151,6 +157,12 @@ class SettingsViewModel(
             val name = snapshot.child("name").safeString()
             val lastOtp = snapshot.child("lastOtpCapturedTime").safeString()
             val lastSeen = snapshot.child("lastSeen").safeLong()
+            if (lastSeen > 0L) {
+                cachedLastSeenMs[uuid] = lastSeen
+            }
+            if (status != null) {
+                cachedRemoteStatus[uuid] = status
+            }
 
             val now = FirebaseManager.getServerNow()
             val isOnline = com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(
@@ -169,12 +181,7 @@ class SettingsViewModel(
                 return
             }
 
-            val oldStatus = settingsManager.getLinkedDevicesMetadata().find { it.id == uuid }?.status
             settingsManager.updateLinkedDeviceStatus(uuid, finalStatus)
-            if (oldStatus == "inactive" && finalStatus == "active") {
-                val sdf = java.text.SimpleDateFormat("hh:mm a", java.util.Locale.getDefault())
-                settingsManager.updateLinkedDeviceLastOtpTime(uuid, sdf.format(java.util.Date()))
-            }
             if (name != null) {
                 settingsManager.updateLinkedDeviceName(uuid, name)
             }
@@ -468,6 +475,21 @@ class SettingsViewModel(
         settingsManager.clearConfig()
         _isConfigured.value = false
         _accounts.value = emptyList()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        try {
+            otpPrefs.unregisterOnSharedPreferenceChangeListener(prefListener)
+        } catch (_: Exception) {}
+        deviceListeners.forEach { (uuid, listener) ->
+            try {
+                firebaseManager.devicesRef.child(uuid).removeEventListener(listener)
+            } catch (_: Exception) {}
+        }
+        deviceListeners.clear()
+        cachedLastSeenMs.clear()
+        cachedRemoteStatus.clear()
     }
 
     class Factory(

@@ -1,8 +1,8 @@
 # Security Audit & Vulnerability Log
 
 ## Scan Summary
-- **Date of Scan**: 2026-11-30
-- **Scan Scope**: Full repository security audit
+- **Date of Scan**: 2026-12-10
+- **Scan Scope**: Complete A-to-Z repository security, reliability, and Google Play compliance audit
   - **Folders Scanned**: `android/app/src/main/`, `android/app/src/playstore/`, `extension/`, `Public Launch/`, root configs
   - **Files Audited**:
     - `android/app/src/main/AndroidManifest.xml`
@@ -89,16 +89,27 @@
 - **Fixed On**: 2026-12-07
 - **Action**: Replaced overlapping quantifiers with disjoint bounded token classes, added instant zero-digit short-circuiting, precompiled all `OtpExtractor` regexes and keyword matchers once, eliminated per-candidate `FileLogger` / `Regex` allocations inside scoring loops, moved `OtpNotificationListenerService` and `SmsReceiver` extraction/DB work off the Main Thread (with `SupervisorJob()` and single `goAsync()`), filtered ongoing/progress notifications (`FLAG_ONGOING_EVENT` / `FLAG_FOREGROUND_SERVICE` / `CATEGORY_PROGRESS`), deduplicated notification text evaluations, and made `FileLogger` disk appends/rotations asynchronous and lock-synchronized.
 
+### 10. [HIGH] Complete A-to-Z Security, Reliability, Extension & Google Play Compliance Hardening
+- **Date Fixed**: 2026-12-10
+- **Locations**: `android/`, `extension/`, `firebase-security-rules.json`
+- **Summary of Fixes**:
+  - **Root Crash Catcher (`OtpSyncApplication.kt` + `MainActivity.kt`)**: Added process-wide `Thread.setDefaultUncaughtExceptionHandler` in `OtpSyncApplication` writing `last_crash` synchronously (`commit()`) + `FileLogger.logErrorSync`, ensuring even cold-start background crashes open "Report to Developer" after passing the biometric lock screen.
+  - **Encrypted Room DB Recovery & Clipboard Privacy (`AppDatabase.kt`, `ToastManager.kt`, `TransparentClipboardActivity.kt`, `BiometricHelper.kt`)**: Added Keystore/AEAD corruption recovery, synchronous DB passphrase commit, `EXTRA_IS_SENSITIVE` clipboard flagging (`API 24+` / `ClipDescription.EXTRA_IS_SENSITIVE` on `API 33+`), visible `"✓ OTP Copied"` floating pill + `"Copy OTP"` local notification fallback when overlay permission is declined, and API-level biometric authenticator fix for Android 8–10 (`API < 30`).
+  - **Play Store Compliance (`build.gradle.kts`, `AndroidManifest.xml`, `playstore/AndroidManifest.xml`, `HomeScreen.kt`, `OnboardingScreen.kt`, `SettingsScreen.kt`)**: Upgraded `compileSdk = 35` & `targetSdk = 35`; removed unused `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` / `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (in Play flavor); gated self-updater APK checks out of `playstore` flavor; added Prominent Disclosure dialogs before `NotificationListenerService` settings and in-app link to `https://www.opensourcebhaiya.com/legal/terms-of-service#s9`.
+  - **Routing, Firebase & Receiver Safety (`FirebaseManager.kt`, `OtpTargetRouter.kt`, `OtpNotificationListenerService.kt`, `SmsReceiver.kt`, `SettingsViewModel.kt`, `firebase-security-rules.json`)**: Tightened Firebase rules (`$uuid` regex + per-field schema validation + `"$other": false`); prevented HTTP `Date` fallback from clobbering synced server offset; fixed multi-PC selection priority, 30s expiry cancellation race, JSON `"null"` handling, SMS lookback SQL (`LIMIT` clause incompatibility on Android 11+), main-thread `SmsReceiver` work, and `OtpNotificationListenerService` `sbn.notification?.extras` NPE & listener leak.
+  - **Chrome Extension Reliability & Security (`background.js`, `offscreen.js`, `content.js`, `content.css`, `popup.js`, `popup.css`)**: Replaced unload `navigator.sendBeacon` HTTP `POST` corruption with `fetch(..., { method: 'PATCH', keepalive: true })`; stopped `chrome.runtime.onSuspend` from marking PCs inactive every 30s; fixed `ping-sse` (`&&`) recovery and canceled stale reconnect timers; removed `capture_tab`; restricted internal runtime messages by `sender.id` and `!sender.tab`; delayed Firebase OTP deletion until after decryption/delivery; fixed in-page toast slide-in race and Thanos dismissal `pendingToast` race; fixed `z-index` overflow (`2147483647`), `renderGreeting()`, `popup.css` `@keyframes bouncePop`, and language persistence across unlinks.
+
 ---
 
 ## Open Items / Needs User Decision
-- *(None. All security patches applied, and release artifacts compiled cleanly.)*
+- **Deploy Updated Firebase Rules**: Paste the hardened [firebase-security-rules.json](firebase-security-rules.json) into your Firebase Console Realtime Database Rules tab and publish.
+- **Chrome Web Store Sync (if published there)**: Upload the freshly repacked [Public Launch/In Github Now/OTPSync-Extension.zip](Public%20Launch/In%20Github%20Now/OTPSync-Extension.zip) if distributed via the Chrome Web Store.
 
 ---
 
 ## Mistakes Never to Repeat
 - **Never enable R8 minification (`isMinifyEnabled = true`) on this codebase**: R8 strips critical Kotlin reflection and Compose/Room metadata, causing immediate crash-on-launch loops. Keep `isMinifyEnabled = false`.
-- **Never reinvent or replace the existing crash reporter**: The app already has a dedicated "Report to Developer" crash dialog in `MainActivity.kt`. Never create redundant crash activities or application wrappers.
+- **Keep `OtpSyncApplication` root crash handler wired to `MainActivity` "Report to Developer" dialog**: Never replace the existing "Report to Developer" flow with a separate Activity; keep the root handler persisting into `crash_prefs` so `MainActivity` displays it reliably on next launch after biometric unlock.
 - **Never call raw `DataSnapshot.getValue(Class)` without safe fallbacks**: Remote Firebase RTDB fields may occasionally receive HashMaps or unexpected types from extensions or APIs. Always use `safeString()`, `safeBoolean()`, and `safeLong()`, and protect all `ValueEventListener.onDataChange` listeners with `try-catch`.
 - **Never subtract unsynchronized PC vs Phone client clocks with `in 0..THRESHOLD`**: Even 1ms of clock skew causes `-delta` to fail `in 0..THRESHOLD` and breaks all OTP delivery. Always write Firebase server timestamps (`{".sv": "timestamp"}`), sync `serverTimeOffsetMs`, and allow skew tolerance.
 - **Never declare Kotlin class properties AFTER an `init {}` block that reads them (directly or via called methods)**: Kotlin executes property initializers and `init {}` blocks strictly top-to-bottom. Placing `private val deviceListeners = mutableMapOf(...)` below `init {}` left it `null` during `init {}` execution, causing an immediate `NullPointerException` on app launch. Always declare all properties/StateFlows/maps ABOVE `init {}`.

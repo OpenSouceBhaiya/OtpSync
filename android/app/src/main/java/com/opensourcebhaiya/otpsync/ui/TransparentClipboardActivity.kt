@@ -1,21 +1,28 @@
 package com.opensourcebhaiya.otpsync.ui
 
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.TextView
+import com.opensourcebhaiya.otpsync.utils.ToastManager
 
 class TransparentClipboardActivity : Activity() {
 
     private var otpCode: String? = null
     private var isDuplicate = false
     private var hasCopied = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val finishRunnable = Runnable { safeFinish() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,15 +48,45 @@ class TransparentClipboardActivity : Activity() {
             hasCopied = savedInstanceState.getBoolean("hasCopied", false)
             isDuplicate = savedInstanceState.getBoolean("isDuplicate", false)
         }
-        
-        if (hasCopied) {
+
+        if (otpCode.isNullOrBlank() || hasCopied) {
             safeFinish()
+            return
         }
+
+        // Visible minimalist overlay pill (gives user visual copy confirmation on Android 10-12 & satisfies overlay UX)
+        val density = resources.displayMetrics.density
+        val root = FrameLayout(this).apply {
+            setOnClickListener { safeFinish() }
+        }
+        val pill = TextView(this).apply {
+            text = if (isDuplicate) "✓ Same OTP Copied" else "✓ OTP Copied"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            val hPad = (16 * density).toInt()
+            val vPad = (10 * density).toInt()
+            setPadding(hPad, vPad, hPad, vPad)
+            background = GradientDrawable().apply {
+                setColor(0xEE181424.toInt())
+                cornerRadius = 24f * density
+                setStroke((1 * density).toInt(), 0x6600FFA3)
+            }
+        }
+        val params = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            topMargin = (56 * density).toInt()
+        }
+        root.addView(pill, params)
+        setContentView(root)
     }
 
     override fun onResume() {
         super.onResume()
-        executeCopy()
+        executeCopy(fromFocusChange = false)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -61,50 +98,51 @@ class TransparentClipboardActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            executeCopy()
+            executeCopy(fromFocusChange = true)
         }
     }
 
-    private fun executeCopy() {
+    private fun executeCopy(fromFocusChange: Boolean) {
         if (hasCopied) return
-        val code = otpCode ?: return
+        val code = otpCode?.takeIf { it.isNotBlank() } ?: run {
+            safeFinish()
+            return
+        }
+        // On Android 10+ (API 29+), wait for window focus if not focused yet so OS does not silently ignore clipboard write
+        if (!fromFocusChange && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasWindowFocus()) {
+            return
+        }
         hasCopied = true
 
         try {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val currentClip = try {
-                clipboard.primaryClip?.getItemAt(0)?.text?.toString()
-            } catch (e: Exception) { null }
-
-            val alreadyOnClipboard = (currentClip == code)
-
-            // ALWAYS write OTP to clipboard so the user is 100% guaranteed it is on their clipboard!
-            val clip = ClipData.newPlainText("OTP", code)
-            clipboard.setPrimaryClip(clip)
+            val toastMsg = if (isDuplicate) "Same OTP: $code" else "OTP Copied: $code"
+            ToastManager.copyToClipboard(
+                context = this,
+                label = "OTP",
+                value = code,
+                isSensitive = true,
+                legacyToastMessage = toastMsg
+            )
             Log.d("TransparentClipboard", "Copied OTP to clipboard: [hidden] (isDuplicate: $isDuplicate)")
 
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                if (isDuplicate) {
-                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(this, "Same OTP: $code", android.widget.Toast.LENGTH_SHORT)
-                } else {
-                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(this, "OTP Copied: $code", android.widget.Toast.LENGTH_SHORT)
-                }
-            }
-
-            val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as android.os.Vibrator
+            val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(android.os.VibrationEffect.createOneShot(50, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+                vibrator?.vibrate(android.os.VibrationEffect.createOneShot(45, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
             } else {
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(50)
+                vibrator?.vibrate(45)
             }
         } catch (e: Exception) {
             Log.e("TransparentClipboard", "Failed to copy to clipboard", e)
         }
 
-        Handler(Looper.getMainLooper()).postDelayed({
-            safeFinish()
-        }, 200)
+        mainHandler.removeCallbacks(finishRunnable)
+        mainHandler.postDelayed(finishRunnable, 750)
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacks(finishRunnable)
+        super.onDestroy()
     }
 
     private fun safeFinish() {

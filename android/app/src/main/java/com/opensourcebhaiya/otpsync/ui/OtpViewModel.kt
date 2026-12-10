@@ -47,12 +47,18 @@ class OtpViewModel(
     
     private fun observeLatestOtp() {
         viewModelScope.launch {
-            repository.getLatestOtpFlow().collect { otp ->
-                if (otp != null) {
-                    _uiState.value = OtpUiState.Success(otp)
-                } else {
-                    _uiState.value = OtpUiState.Empty
+            try {
+                repository.getLatestOtpFlow().collect { otp ->
+                    if (otp != null) {
+                        _uiState.value = OtpUiState.Success(otp)
+                    } else if (settingsManager.isConfigured()) {
+                        _uiState.value = OtpUiState.Empty
+                    } else {
+                        _uiState.value = OtpUiState.SetupRequired
+                    }
                 }
+            } catch (e: Exception) {
+                _uiState.value = OtpUiState.Error(e.message ?: "Database read error")
             }
         }
     }
@@ -77,17 +83,19 @@ class OtpViewModel(
     fun fetchOtps() {
         if (_isSyncing.value) return
         viewModelScope.launch {
-            if (!settingsManager.isSyncEnabled()) {
-                _uiState.value = OtpUiState.Error("Notification Engine is currently paused.")
-            } else {
-                _isSyncing.value = true
+            _isSyncing.value = true
+            try {
                 val latest = repository.fetchLatestOtp()
-                _isSyncing.value = false
+                _lastScanTime.value = System.currentTimeMillis()
                 if (latest != null) {
                     _uiState.value = OtpUiState.Success(latest)
-                } else if (_uiState.value is OtpUiState.Loading) {
+                } else if (!settingsManager.isSyncEnabled()) {
+                    _uiState.value = OtpUiState.Error("Notification Engine is currently paused.")
+                } else if (_uiState.value is OtpUiState.Loading || _uiState.value is OtpUiState.Error) {
                     _uiState.value = OtpUiState.Empty
                 }
+            } finally {
+                _isSyncing.value = false
             }
         }
     }
