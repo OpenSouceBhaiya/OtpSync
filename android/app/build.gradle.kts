@@ -160,12 +160,6 @@ dependencies {
     implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
     implementation("com.google.code.gson:gson:2.10.1")
 
-    // ── WorkManager ───────────────────────────────────────────────────────────
-    // Schedules reliable background work that survives app closes, reboots,
-    // and battery optimization. The right tool for periodic sync tasks.
-    implementation("androidx.work:work-runtime-ktx:2.9.0")
-
-
     // ── Autofill ─────────────────────────────────────────────────────────────
     implementation("androidx.autofill:autofill:1.1.0")
 

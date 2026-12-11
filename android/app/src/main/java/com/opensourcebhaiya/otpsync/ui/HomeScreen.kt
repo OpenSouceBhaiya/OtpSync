@@ -150,7 +150,7 @@ fun HomeScreen(
         // Only check once per session, delay slightly so UI renders first
         kotlinx.coroutines.delay(3000)
         try {
-            val url = java.net.URL("https://raw.githubusercontent.com/OpenSouceBhaiya/MailSync/main/version.json")
+            val url = java.net.URL("https://raw.githubusercontent.com/OpenSouceBhaiya/OtpSync/main/version.json")
             val json = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 url.readText()
             }

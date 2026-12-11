@@ -129,7 +129,7 @@ object ToastManager {
             )
             val safeTitle = if (senderName.isNotBlank()) "OTP from $senderName" else "New OTP Captured"
             val notif = NotificationCompat.Builder(appContext, channelId)
-                .setSmallIcon(android.R.drawable.ic_menu_edit)
+                .setSmallIcon(com.opensourcebhaiya.otpsync.R.drawable.ic_launcher_foreground)
                 .setContentTitle(safeTitle)
                 .setContentText("Tap Copy to place code on your clipboard")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
