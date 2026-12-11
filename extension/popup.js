@@ -777,7 +777,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     clearInterval(pollInterval);
                     if (window.timerInterval) clearInterval(window.timerInterval);
 
-                    await chrome.storage.local.set({ linked: true });
+                    await chrome.storage.local.set({ linked: true, terminated: false });
                     if (data.accountName && data.accountName.trim() !== '') {
                         await chrome.storage.local.set({ userName: data.accountName.trim() });
                     }

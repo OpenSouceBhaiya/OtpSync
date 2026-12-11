@@ -10,6 +10,8 @@ let lastHandledTime = 0;
 let lastDeliveredOtp = null;
 let lastDeliveredTime = 0;
 let iconAnimInterval = null;
+let iconGeneration = 0;
+let cachedIconBitmap = null;
 let pollTimerId = null;
 let pollGeneration = 0;
 let currentIconState = 'none';
@@ -432,33 +434,45 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 async function setToolbarIcon(state, forceRedraw = false) {
     if (!forceRedraw && currentIconState === state && (state === 'none' || iconAnimInterval)) return;
     currentIconState = state;
+    const myGen = ++iconGeneration;
+    if (iconAnimInterval) {
+        clearInterval(iconAnimInterval);
+        iconAnimInterval = null;
+    }
+
     try {
-        const resp = await fetch(chrome.runtime.getURL('icon128.png'));
-        const blob = await resp.blob();
-        const bitmap = await createImageBitmap(blob);
+        if (!cachedIconBitmap) {
+            const resp = await fetch(chrome.runtime.getURL('icon128.png'));
+            const blob = await resp.blob();
+            cachedIconBitmap = await createImageBitmap(blob);
+        }
+        if (myGen !== iconGeneration) return;
+        const bitmap = cachedIconBitmap;
 
         const size = 128;
         const canvas = new OffscreenCanvas(size, size);
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
-        if (iconAnimInterval) {
-            clearInterval(iconAnimInterval);
-            iconAnimInterval = null;
-        }
-
         async function drawFrame(dotVisible) {
+            if (myGen !== iconGeneration) {
+                if (iconAnimInterval) {
+                    clearInterval(iconAnimInterval);
+                    iconAnimInterval = null;
+                }
+                return;
+            }
             ctx.clearRect(0, 0, size, size);
             ctx.drawImage(bitmap, 0, 0, size, size);
 
             if (state === 'active') {
-                const dotR = 22;
+                const dotR = 18;
                 const cx = size - dotR - 4;
                 const cy = dotR + 4;
 
                 if (dotVisible) {
                     ctx.beginPath();
                     ctx.arc(cx, cy, dotR + 6, 0, 2 * Math.PI);
-                    ctx.fillStyle = 'rgba(16, 185, 129, 0.35)';
+                    ctx.fillStyle = 'rgba(16, 185, 129, 0.3)';
                     ctx.fill();
                 }
 
@@ -470,11 +484,11 @@ async function setToolbarIcon(state, forceRedraw = false) {
                 ctx.beginPath();
                 ctx.arc(cx, cy, dotR, 0, 2 * Math.PI);
                 ctx.strokeStyle = '#ffffff';
-                ctx.lineWidth = 4;
+                ctx.lineWidth = 3;
                 ctx.stroke();
 
             } else if (state === 'error' || state === 'warning') {
-                const dotR = 22;
+                const dotR = 18;
                 const cx = size - dotR - 4;
                 const cy = dotR + 4;
                 
@@ -484,7 +498,7 @@ async function setToolbarIcon(state, forceRedraw = false) {
                 if (dotVisible) {
                     ctx.beginPath();
                     ctx.arc(cx, cy, dotR + 6, 0, 2 * Math.PI);
-                    ctx.fillStyle = `rgba(${rColor}, 0.35)`;
+                    ctx.fillStyle = `rgba(${rColor}, 0.3)`;
                     ctx.fill();
                 }
 
@@ -496,19 +510,28 @@ async function setToolbarIcon(state, forceRedraw = false) {
                 ctx.beginPath();
                 ctx.arc(cx, cy, dotR, 0, 2 * Math.PI);
                 ctx.strokeStyle = '#ffffff';
-                ctx.lineWidth = 4;
+                ctx.lineWidth = 3;
                 ctx.stroke();
             }
 
+            if (myGen !== iconGeneration) return;
             const imageData = ctx.getImageData(0, 0, size, size);
             await chrome.action.setIcon({ imageData: { 128: imageData } }).catch(() => {});
         }
 
         await drawFrame(true);
+        if (myGen !== iconGeneration) return;
 
         if (state === 'active' || state === 'error' || state === 'warning') {
             let toggle = false;
             iconAnimInterval = setInterval(async () => {
+                if (myGen !== iconGeneration) {
+                    if (iconAnimInterval) {
+                        clearInterval(iconAnimInterval);
+                        iconAnimInterval = null;
+                    }
+                    return;
+                }
                 toggle = !toggle;
                 await drawFrame(toggle);
             }, 800);
