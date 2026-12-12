@@ -724,5 +724,17 @@ class OtpExtractorTest {
         val email = "Your security code is below   \n\n  948271   \n\nNever share this code."
         assertEquals("948271", OtpExtractor.extractOtp(null, "Microsoft", email, null, 0L)?.code)
     }
+
+    @Test
+    fun testBengaliVerificationPinAfterScriptFix() {
+        val text = "আপনার ভেরিফিকেশন পিন 492018। এটি কারো সাথে শেয়ার করবেন না।"
+        assertEquals("492018", OtpExtractor.extractOtp(null, "Bank", text, null, 0L)?.code)
+    }
+
+    @Test
+    fun testHyphenatedTollFreeMaskedBeforeChunkCollapse() {
+        val text = "For help call 1-800-123-4567. Your login OTP is 849201."
+        assertEquals("849201", OtpExtractor.extractOtp(null, "Bank", text, null, 0L)?.code)
+    }
 }
 

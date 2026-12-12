@@ -39,6 +39,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.OtpSync.Starting">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -52,6 +53,7 @@
             android:name=".ui.TransparentClipboardActivity"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:exported="false"
+            android:taskAffinity=""
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:excludeFromRecents="true" />

@@ -32,8 +32,23 @@ data class LinkedDevice(
     val browser: String,
     val dateLinked: String,
     val status: String,
-    val lastOtpCapturedTime: String? = null
+    val lastOtpCapturedTime: String? = null,
+    val lastSeenMs: Long = 0L,
+    val lastActiveMs: Long = 0L,
+    val isIdle: Boolean = false,
+    val syncEnabled: Boolean = true
 )
+
+private fun formatDeviceRelativeTime(nowMs: Long, tsMs: Long): String? {
+    if (tsMs <= 0L) return null
+    val diffSec = ((nowMs - tsMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "Just now"
+        diffSec < 3600L -> "${diffSec / 60L}m ago"
+        diffSec < 86400L -> "${diffSec / 3600L}h ago"
+        else -> "${diffSec / 86400L}d ago"
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,9 +63,17 @@ fun DevicesScreen(
     var showBottomSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf<LinkedDevice?>(null) }
     val sheetState = rememberModalBottomSheetState()
-    val scope = rememberCoroutineScope()
     var deletingDeviceIds by remember { mutableStateOf(setOf<String>()) }
     val context = androidx.compose.ui.platform.LocalContext.current
+
+    var nowTickMs by remember { mutableStateOf(com.opensourcebhaiya.otpsync.data.FirebaseManager.getServerNow()) }
+    LaunchedEffect(Unit) {
+        viewModel.refreshDevicePresenceFast()
+        while (true) {
+            delay(5000L)
+            nowTickMs = com.opensourcebhaiya.otpsync.data.FirebaseManager.getServerNow()
+        }
+    }
 
     if (showRenameDialog != null) {
         var newName by remember { mutableStateOf(showRenameDialog!!.name) }
@@ -240,14 +263,27 @@ fun DevicesScreen(
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFFFB020)))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("session_offline", currentLang), color = Color(0xFFFFB020), fontSize = 12.sp)
+                                            val lastKnownTs = maxOf(device.lastSeenMs, device.lastActiveMs)
+                                            val offlineAgo = formatDeviceRelativeTime(nowTickMs, lastKnownTs)
+                                            val offlineText = if (offlineAgo != null) {
+                                                "${com.opensourcebhaiya.otpsync.data.AppStrings.get("session_offline", currentLang)} • $offlineAgo"
+                                            } else {
+                                                com.opensourcebhaiya.otpsync.data.AppStrings.get("session_offline", currentLang)
+                                            }
+                                            Text(offlineText, color = Color(0xFFFFB020), fontSize = 12.sp)
                                         }
                                     } else {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF00FFA3)))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            val timeText = if (device.lastOtpCapturedTime != null) "${com.opensourcebhaiya.otpsync.data.AppStrings.get("last_active_prefix", currentLang)} • ${device.lastOtpCapturedTime}" else "${com.opensourcebhaiya.otpsync.data.AppStrings.get("active_status", currentLang)} • ${device.dateLinked}"
-                                            Text(timeText, color = Color.Gray, fontSize = 12.sp)
+                                            val activityTs = if (device.lastActiveMs > 0L) device.lastActiveMs else device.lastSeenMs
+                                            val activeAgo = formatDeviceRelativeTime(nowTickMs, activityTs)
+                                            val statusBase = com.opensourcebhaiya.otpsync.data.AppStrings.get("active_status", currentLang)
+                                            val timeText = when {
+                                                activeAgo != null -> "$statusBase • $activeAgo"
+                                                else -> "$statusBase • ${device.dateLinked}"
+                                            }
+                                            Text(timeText, color = if (activeAgo == "Just now") Color(0xFF00FFA3) else Color.Gray, fontSize = 12.sp)
                                         }
                                     }
                                 }
@@ -269,8 +305,8 @@ fun DevicesScreen(
 
                     if (isDeleting) {
                         LaunchedEffect(device.id) {
-                            delay(450) // Short exit transition before unlink
                             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                delay(450)
                                 viewModel.unlinkLinkedDevice(device.id)
                             }
                             deletingDeviceIds = deletingDeviceIds - device.id
@@ -281,7 +317,8 @@ fun DevicesScreen(
             }
         }}
 
-    if (showBottomSheet && selectedDevice != null) {
+    val liveSelectedDevice = selectedDevice?.let { sel -> devices.find { it.id == sel.id } ?: sel }
+    if (showBottomSheet && liveSelectedDevice != null) {
         ModalBottomSheet(
             onDismissRequest = { showBottomSheet = false },
             sheetState = sheetState,
@@ -303,18 +340,26 @@ fun DevicesScreen(
                     Icon(Icons.Default.Computer, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
                 }
                 Spacer(modifier = Modifier.height(16.dp))
-                Text(selectedDevice!!.name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(liveSelectedDevice.name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
-                val timeText = if (selectedDevice!!.lastOtpCapturedTime != null) "${com.opensourcebhaiya.otpsync.data.AppStrings.get("last_captured_prefix", currentLang)} ${selectedDevice!!.lastOtpCapturedTime}" else "${com.opensourcebhaiya.otpsync.data.AppStrings.get("linked_on_prefix", currentLang)} ${selectedDevice!!.dateLinked}"
+                val activityTs = if (liveSelectedDevice.lastActiveMs > 0L) liveSelectedDevice.lastActiveMs else liveSelectedDevice.lastSeenMs
+                val activeAgo = formatDeviceRelativeTime(nowTickMs, activityTs)
+                if (activeAgo != null) {
+                    val prefix = com.opensourcebhaiya.otpsync.data.AppStrings.get("last_active_prefix", currentLang)
+                    Text("$prefix • $activeAgo", color = if (liveSelectedDevice.status == "active" && activeAgo == "Just now") Color(0xFF00FFA3) else Color.Gray, fontSize = 13.sp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+                val timeText = if (liveSelectedDevice.lastOtpCapturedTime != null) "${com.opensourcebhaiya.otpsync.data.AppStrings.get("last_captured_prefix", currentLang)} ${liveSelectedDevice.lastOtpCapturedTime}" else "${com.opensourcebhaiya.otpsync.data.AppStrings.get("linked_on_prefix", currentLang)} ${liveSelectedDevice.dateLinked}"
                 Text(timeText, color = Color.Gray, fontSize = 14.sp)
                 
                 Spacer(modifier = Modifier.height(32.dp))
 
                 Button(
                     onClick = {
-                        val deviceToUnlink = selectedDevice!!
+                        val deviceToUnlink = liveSelectedDevice
                         showBottomSheet = false
-                        deletingDeviceIds = deletingDeviceIds + deviceToUnlink.id
+                        viewModel.unlinkLinkedDevice(deviceToUnlink.id)
+                        com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Session for '${deviceToUnlink.name}' was securely terminated.", android.widget.Toast.LENGTH_SHORT)
                     },
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4A4A)),

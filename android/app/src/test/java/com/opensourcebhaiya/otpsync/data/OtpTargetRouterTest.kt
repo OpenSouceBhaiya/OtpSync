@@ -252,4 +252,32 @@ class OtpTargetRouterTest {
         val selected = OtpTargetRouter.selectTargets(listOf(c1, c2), now, isPhoneInteractive = true)
         assertEquals(listOf("pc-intent"), selected.map { it.uuid })
     }
+
+    @Test
+    fun syncDisabledFlagAlwaysDisqualifiesEvenWhenStatusActive() {
+        val pausedViaSyncFlag = activePc(
+            status = "active",
+            intentActive = true,
+            intentTs = now - 2_000L,
+            intentHost = "amazon.in"
+        ).copy(syncEnabled = false)
+        val tokens = OtpTargetRouter.extractBrandTokens("AMZN", "123456")
+        val c = OtpTargetRouter.evaluateCandidate(pausedViaSyncFlag, now, tokens)
+        assertFalse(c.isSystemActive)
+        assertTrue(OtpTargetRouter.selectTargets(listOf(c), now, isPhoneInteractive = false).isEmpty())
+    }
+
+    @Test
+    fun offlineAt12SecondsWithinTightTtl() {
+        val pc = activePc(
+            lastSeen = now - 12_000L,
+            intentActive = true,
+            intentTs = now - 5_000L,
+            intentHost = "amazon.in"
+        )
+        val tokens = OtpTargetRouter.extractBrandTokens("AMZN", "Amazon OTP 654321")
+        val c = OtpTargetRouter.evaluateCandidate(pc, now, tokens)
+        assertFalse(c.isSystemActive)
+        assertTrue(OtpTargetRouter.selectTargets(listOf(c), now, isPhoneInteractive = false).isEmpty())
+    }
 }

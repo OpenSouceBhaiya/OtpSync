@@ -121,8 +121,18 @@ fun QRScannerScreen(
         )
     }
 
+    val isDisposed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    var hasNavigatedBack by remember { mutableStateOf(false) }
+    val safeNavigateBack: () -> Unit = {
+        if (!hasNavigatedBack) {
+            hasNavigatedBack = true
+            onNavigateBack()
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
+            isDisposed.set(true)
             try { scanner.close() } catch (_: Exception) {}
             try { cameraExecutor.shutdown() } catch (_: Exception) {}
         }
@@ -163,21 +173,25 @@ fun QRScannerScreen(
 
                         imageAnalysis.setAnalyzer(cameraExecutor) { imageProxy ->
                             val mediaImage = imageProxy.image
-                            if (mediaImage != null && scannedValue == null) {
-                                val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
-                                scanner.process(image)
-                                    .addOnSuccessListener { barcodes ->
-                                        for (barcode in barcodes) {
-                                            barcode.rawValue?.let { value ->
-                                                if (scannedValue == null) {
-                                                    scannedValue = value
+                            if (mediaImage != null && scannedValue == null && !isDisposed.get()) {
+                                try {
+                                    val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+                                    scanner.process(image)
+                                        .addOnSuccessListener { barcodes ->
+                                            for (barcode in barcodes) {
+                                                barcode.rawValue?.let { value ->
+                                                    if (scannedValue == null) {
+                                                        scannedValue = value
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                    .addOnCompleteListener {
-                                        imageProxy.close()
-                                    }
+                                        .addOnCompleteListener {
+                                            imageProxy.close()
+                                        }
+                                } catch (_: Exception) {
+                                    imageProxy.close()
+                                }
                             } else {
                                 imageProxy.close()
                             }
@@ -309,9 +323,14 @@ fun QRScannerScreen(
                 } else if (isWebUrl) {
                     pendingWebUrl = raw
                 } else {
-                    com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(context, "QR Code", raw)
-                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Text copied to clipboard", android.widget.Toast.LENGTH_SHORT)
-                    onNavigateBack()
+                    com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(
+                        context = context,
+                        label = "QR Code",
+                        value = raw,
+                        isSensitive = false,
+                        legacyToastMessage = "Text copied to clipboard"
+                    )
+                    safeNavigateBack()
                 }
             }
 
@@ -319,7 +338,7 @@ fun QRScannerScreen(
                 AlertDialog(
                     onDismissRequest = {
                         pendingWebUrl = null
-                        onNavigateBack()
+                        safeNavigateBack()
                     },
                     title = { Text("Open External Link?") },
                     text = { Text(pendingWebUrl ?: "") },
@@ -332,13 +351,13 @@ fun QRScannerScreen(
                             } catch (_: Exception) {
                                 com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Unable to open URL", android.widget.Toast.LENGTH_SHORT)
                             }
-                            onNavigateBack()
+                            safeNavigateBack()
                         }) { Text("Open") }
                     },
                     dismissButton = {
                         TextButton(onClick = {
                             pendingWebUrl = null
-                            onNavigateBack()
+                            safeNavigateBack()
                         }) { Text("Cancel") }
                     }
                 )

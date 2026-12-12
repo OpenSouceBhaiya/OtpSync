@@ -14,8 +14,22 @@
         return `${url}${sep}auth=${encodeURIComponent(idToken)}`;
     }
 
+    async function fetchWithTimeout(resourceUrl, options = {}) {
+        const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 6500;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const fetchOpts = { ...options };
+            delete fetchOpts.timeoutMs;
+            fetchOpts.signal = options.signal || controller.signal;
+            return await fetch(resourceUrl, fetchOpts);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     async function signInAnonymously() {
-        const res = await fetch(SIGNUP_URL, {
+        const res = await fetchWithTimeout(SIGNUP_URL, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ returnSecureToken: true })
@@ -40,13 +54,25 @@
 
     async function refreshSession(refreshToken) {
         const body = `grant_type=refresh_token&refresh_token=${encodeURIComponent(refreshToken)}`;
-        const res = await fetch(REFRESH_URL, {
+        const res = await fetchWithTimeout(REFRESH_URL, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body
         });
         if (!res.ok) {
-            throw new Error(`Token refresh failed (${res.status})`);
+            let errorCode = '';
+            try {
+                const errBody = await res.json();
+                errorCode = (errBody && errBody.error && errBody.error.message) ? String(errBody.error.message) : '';
+            } catch (_) {}
+            const err = new Error(`Token refresh failed (${res.status}${errorCode ? ': ' + errorCode : ''})`);
+            err.permanent = res.status === 400 && (
+                errorCode.includes('INVALID_REFRESH_TOKEN') ||
+                errorCode.includes('TOKEN_EXPIRED') ||
+                errorCode.includes('USER_DISABLED') ||
+                errorCode.includes('USER_NOT_FOUND')
+            );
+            throw err;
         }
         const data = await res.json();
         if (!data || !data.id_token || !data.user_id) {
@@ -84,15 +110,20 @@
                 if (existing && existing.refreshToken) {
                     try {
                         return await refreshSession(existing.refreshToken);
-                    } catch (_) {
-                        if (forceRefresh && existing.uid) {
-                            // Only create a brand-new uid if refresh token is permanently invalid
+                    } catch (err) {
+                        // Never rotate anonymous UID on transient offline/network/5xx errors;
+                        // doing so would break RTDB access (extUid mismatch) when internet returns.
+                        if (err && err.permanent) {
                             return await signInAnonymously();
                         }
                         if (existing.uid && existing.idToken && now < (existing.expiresAt || 0)) {
                             return existing;
                         }
+                        throw err;
                     }
+                }
+                if (existing && existing.uid && existing.idToken) {
+                    return existing;
                 }
                 return await signInAnonymously();
             } finally {
@@ -112,12 +143,12 @@
         if (!session || !session.idToken) {
             throw new Error('Firebase auth unavailable');
         }
-        let res = await fetch(buildAuthedUrl(url, session.idToken), options);
+        let res = await fetchWithTimeout(buildAuthedUrl(url, session.idToken), options);
         if (res.status === 401) {
             try {
                 session = await getFirebaseAuthSession(true);
                 if (session && session.idToken) {
-                    res = await fetch(buildAuthedUrl(url, session.idToken), options);
+                    res = await fetchWithTimeout(buildAuthedUrl(url, session.idToken), options);
                 }
             } catch (_) {}
         }

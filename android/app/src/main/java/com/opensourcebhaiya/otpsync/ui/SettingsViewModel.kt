@@ -92,12 +92,14 @@ class SettingsViewModel(
     private val _hasSeenOnboarding = MutableStateFlow(settingsManager.hasSeenOnboarding())
     val hasSeenOnboarding: StateFlow<Boolean> = _hasSeenOnboarding.asStateFlow()
 
-    private val deviceListeners = mutableMapOf<String, com.google.firebase.database.ValueEventListener>()
+    private val deviceListeners = java.util.concurrent.ConcurrentHashMap<String, com.google.firebase.database.ValueEventListener>()
     private val pendingLinkWrites = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val failedLinkWrites = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val cachedLastSeenMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val cachedLastActiveMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val cachedRemoteStatus = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    private val prefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sharedPreferences, key ->
+    private val otpPrefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sharedPreferences, key ->
         if (key == "revoked_accounts") {
             _revokedAccounts.value = sharedPreferences.getStringSet("revoked_accounts", emptySet())?.toSet() ?: emptySet()
         } else if (key == "system_errors") {
@@ -105,25 +107,37 @@ class SettingsViewModel(
         }
     }
 
+    private val securePrefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key != null && (key.startsWith("device_last_otp_time_") || key.startsWith("device_name_") || key == "linked_device_uuids")) {
+            _linkedDevices.value = settingsManager.getLinkedDevicesMetadata().filter { it.status != "terminated" }
+        }
+    }
+
     init {
-        otpPrefs.registerOnSharedPreferenceChangeListener(prefListener)
+        otpPrefs.registerOnSharedPreferenceChangeListener(otpPrefListener)
+        settingsManager.registerPrefsListener(securePrefListener)
+        settingsManager.getLinkedDevicesMetadata().forEach { dev ->
+            if (dev.lastSeenMs > 0L) cachedLastSeenMs[dev.id] = dev.lastSeenMs
+            if (dev.lastActiveMs > 0L) cachedLastActiveMs[dev.id] = dev.lastActiveMs
+            cachedRemoteStatus[dev.id] = dev.status
+        }
         checkForegroundServiceStatePublic()
         updateFirebaseAccountName()
 
-        // Local deadline ticker: check cached heartbeat timestamps every 4s without redundant Firebase get() traffic
+        // Fast 1.5s local deadline ticker: marks offline within ~10-11.5s of missed heartbeat even if socket was abruptly killed
         viewModelScope.launch {
             while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) {
-                kotlinx.coroutines.delay(4000)
+                kotlinx.coroutines.delay(1500)
                 val currentDevices = settingsManager.getLinkedDevicesMetadata()
                 val nowTime = FirebaseManager.getServerNow()
                 var changed = false
                 for (dev in currentDevices) {
                     val uuid = dev.id
-                    val lastSeen = cachedLastSeenMs[uuid] ?: continue
+                    val lastSeen = cachedLastSeenMs[uuid] ?: dev.lastSeenMs
                     val remoteSt = cachedRemoteStatus[uuid] ?: dev.status
-                    val isAlive = com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(
+                    val isAlive = lastSeen > 0L && com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(
                         nowTime, lastSeen, FirebaseManager.PC_ONLINE_THRESHOLD_MS
-                    ) && remoteSt == "active"
+                    ) && remoteSt != "inactive" && remoteSt != "offline" && remoteSt != "terminated"
                     val calculatedStatus = if (remoteSt == "terminated") "terminated" else if (isAlive) "active" else "inactive"
                     if (dev.status != calculatedStatus) {
                         settingsManager.updateLinkedDeviceStatus(uuid, calculatedStatus)
@@ -136,10 +150,67 @@ class SettingsViewModel(
             }
         }
 
-        // Sign in anonymously first so RTDB rules (auth != null) permit device listeners cleanly
+        // Sign in anonymously first, then attach listeners + trigger fast REST presence sync
         viewModelScope.launch {
             firebaseManager.ensureAuthUid()
             refreshLinkedDevices()
+            refreshDevicePresenceFast()
+        }
+    }
+
+    fun refreshDevicePresenceFast() {
+        val uuids = settingsManager.getLinkedDeviceUuids().toList()
+        if (uuids.isEmpty()) return
+        try {
+            com.google.firebase.database.FirebaseDatabase.getInstance().goOnline()
+        } catch (_: Exception) {}
+        viewModelScope.launch {
+            for (uuid in uuids) {
+                if (pendingLinkWrites.contains(uuid) || failedLinkWrites.contains(uuid)) continue
+                launch {
+                    val snap = firebaseManager.fetchDeviceStatusForUi(uuid) ?: return@launch
+                    applyFetchedUiSnapshot(uuid, snap)
+                }
+            }
+        }
+    }
+
+    private fun applyFetchedUiSnapshot(uuid: String, snap: FirebaseManager.DeviceUiSnapshot) {
+        if (!snap.exists) return
+        val status = snap.status
+        val lastSeen = snap.lastSeenMs
+        val lastActive = snap.lastActiveMs
+        if (lastSeen > 0L) cachedLastSeenMs[uuid] = lastSeen
+        if (lastActive > 0L) cachedLastActiveMs[uuid] = lastActive
+        if (status != null) cachedRemoteStatus[uuid] = status
+
+        val now = FirebaseManager.getServerNow()
+        val isOnline = lastSeen > 0L && com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(
+            now, lastSeen, FirebaseManager.PC_ONLINE_THRESHOLD_MS
+        ) && status != "inactive" && status != "offline" && status != "terminated"
+
+        val finalStatus = when {
+            status == "terminated" -> "terminated"
+            isOnline -> "active"
+            else -> "inactive"
+        }
+        settingsManager.updateLinkedDevicePresence(
+            uuid = uuid,
+            status = finalStatus,
+            lastSeenMs = lastSeen,
+            lastActiveMs = lastActive,
+            isIdle = snap.isIdle,
+            syncEnabled = snap.syncEnabled,
+            name = snap.name,
+            lastOtpTime = snap.lastOtpCapturedTime
+        )
+        if (finalStatus == "terminated") {
+            refreshLinkedDevices()
+        } else {
+            val currentDevices = settingsManager.getLinkedDevicesMetadata().filter { it.status != "terminated" }
+            if (_linkedDevices.value != currentDevices) {
+                _linkedDevices.value = currentDevices
+            }
         }
     }
 
@@ -147,6 +218,7 @@ class SettingsViewModel(
         try {
             if (!snapshot.exists()) {
                 cachedLastSeenMs.remove(uuid)
+                cachedLastActiveMs.remove(uuid)
                 cachedRemoteStatus.remove(uuid)
                 deviceListeners.remove(uuid)?.let { listener ->
                     firebaseManager.devicesRef.child(uuid).removeEventListener(listener)
@@ -161,17 +233,18 @@ class SettingsViewModel(
             val name = snapshot.child("name").safeString()
             val lastOtp = snapshot.child("lastOtpCapturedTime").safeString()
             val lastSeen = snapshot.child("lastSeen").safeLong()
-            if (lastSeen > 0L) {
-                cachedLastSeenMs[uuid] = lastSeen
-            }
-            if (status != null) {
-                cachedRemoteStatus[uuid] = status
-            }
+            val lastActive = snapshot.child("lastActive").safeLong()
+            val isIdle = snapshot.child("isIdle").safeBoolean(false)
+            val syncEnabled = if (snapshot.child("syncEnabled").exists()) snapshot.child("syncEnabled").safeBoolean(true) else true
+
+            if (lastSeen > 0L) cachedLastSeenMs[uuid] = lastSeen
+            if (lastActive > 0L) cachedLastActiveMs[uuid] = lastActive
+            if (status != null) cachedRemoteStatus[uuid] = status
 
             val now = FirebaseManager.getServerNow()
             val isOnline = com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(
                 now, lastSeen, FirebaseManager.PC_ONLINE_THRESHOLD_MS
-            ) && status == "active"
+            ) && status != "inactive" && status != "offline" && status != "terminated"
 
             val finalStatus = when {
                 status == "terminated" -> "terminated"
@@ -179,20 +252,23 @@ class SettingsViewModel(
                 else -> "inactive"
             }
 
+            settingsManager.updateLinkedDevicePresence(
+                uuid = uuid,
+                status = finalStatus,
+                lastSeenMs = lastSeen,
+                lastActiveMs = lastActive,
+                isIdle = isIdle,
+                syncEnabled = syncEnabled,
+                name = name,
+                lastOtpTime = lastOtp
+            )
+
             if (finalStatus == "terminated") {
-                settingsManager.updateLinkedDeviceStatus(uuid, "terminated")
                 refreshLinkedDevices()
                 return
             }
 
-            settingsManager.updateLinkedDeviceStatus(uuid, finalStatus)
-            if (name != null) {
-                settingsManager.updateLinkedDeviceName(uuid, name)
-            }
-            if (lastOtp != null) {
-                settingsManager.updateLinkedDeviceLastOtpTime(uuid, lastOtp)
-            }
-            val currentDevices = settingsManager.getLinkedDevicesMetadata()
+            val currentDevices = settingsManager.getLinkedDevicesMetadata().filter { it.status != "terminated" }
             if (_linkedDevices.value != currentDevices) {
                 _linkedDevices.value = currentDevices
             }
@@ -212,9 +288,11 @@ class SettingsViewModel(
             }
             terminatedDevices.forEach { 
                 settingsManager.removeLinkedDeviceKey(it.id)
-                deviceListeners[it.id]?.let { listener ->
+                cachedLastSeenMs.remove(it.id)
+                cachedLastActiveMs.remove(it.id)
+                cachedRemoteStatus.remove(it.id)
+                deviceListeners.remove(it.id)?.let { listener ->
                     firebaseManager.devicesRef.child(it.id).removeEventListener(listener)
-                    deviceListeners.remove(it.id)
                 }
                 firebaseManager.devicesRef.child(it.id).removeValue()
                 firebaseManager.otpsRef.child(it.id).removeValue()
@@ -225,9 +303,17 @@ class SettingsViewModel(
         val newDevices = allDevices.filter { it.status != "terminated" }
         _linkedDevices.value = newDevices
         
-        val uuids = newDevices.map { it.id }
+        val uuids = newDevices.map { it.id }.toSet()
+        // Prune stale listeners for removed UUIDs
+        deviceListeners.keys.toList().forEach { activeUuid ->
+            if (activeUuid !in uuids) {
+                deviceListeners.remove(activeUuid)?.let { listener ->
+                    firebaseManager.devicesRef.child(activeUuid).removeEventListener(listener)
+                }
+            }
+        }
         for (uuid in uuids) {
-            if (!deviceListeners.containsKey(uuid) && !pendingLinkWrites.contains(uuid)) {
+            if (!deviceListeners.containsKey(uuid) && !pendingLinkWrites.contains(uuid) && !failedLinkWrites.contains(uuid)) {
                 val listener = object : com.google.firebase.database.ValueEventListener {
                     override fun onDataChange(snapshot: com.google.firebase.database.DataSnapshot) {
                         handleDeviceSnapshot(uuid, snapshot)
@@ -235,11 +321,26 @@ class SettingsViewModel(
                     override fun onCancelled(error: com.google.firebase.database.DatabaseError) {
                         deviceListeners.remove(uuid)
                         android.util.Log.w("SettingsViewModel", "Listener cancelled for $uuid: ${error.message}")
-                        viewModelScope.launch {
-                            kotlinx.coroutines.delay(1500)
-                            if (settingsManager.getLinkedDeviceUuids().contains(uuid) && !deviceListeners.containsKey(uuid)) {
-                                firebaseManager.ensureAuthUid()
-                                refreshLinkedDevices()
+                        if (error.code == com.google.firebase.database.DatabaseError.PERMISSION_DENIED) {
+                            viewModelScope.launch {
+                                kotlinx.coroutines.delay(2500)
+                                val snap = firebaseManager.fetchDeviceStatusForUi(uuid)
+                                if (snap != null && !snap.exists) {
+                                    // Node never existed or was deleted remotely; don't spin forever
+                                    return@launch
+                                }
+                                if (settingsManager.getLinkedDeviceUuids().contains(uuid) && !deviceListeners.containsKey(uuid)) {
+                                    firebaseManager.ensureAuthUid(forceRefreshToken = true)
+                                    refreshLinkedDevices()
+                                }
+                            }
+                        } else {
+                            viewModelScope.launch {
+                                kotlinx.coroutines.delay(1500)
+                                if (settingsManager.getLinkedDeviceUuids().contains(uuid) && !deviceListeners.containsKey(uuid)) {
+                                    firebaseManager.ensureAuthUid()
+                                    refreshLinkedDevices()
+                                }
                             }
                         }
                     }
@@ -264,8 +365,10 @@ class SettingsViewModel(
         extUid: String
     ) {
         // Defer RTDB listener attachment until linkDeviceMetadata writes extUid/phoneUid/lastSeen on Firebase
+        failedLinkWrites.remove(uuid)
         pendingLinkWrites.add(uuid)
         cachedLastSeenMs[uuid] = FirebaseManager.getServerNow()
+        cachedLastActiveMs[uuid] = FirebaseManager.getServerNow()
         cachedRemoteStatus[uuid] = "active"
         settingsManager.addLinkedDeviceKey(uuid, keyBase64, pcName, browser, dateLinked)
         refreshLinkedDevices()
@@ -277,10 +380,12 @@ class SettingsViewModel(
                 val currentLang = settingsManager.getAppLanguage().code
                 firebaseManager.linkDeviceMetadata(uuid, pcName, browser, manualName, currentLang, extUid)
                 cachedLastSeenMs[uuid] = FirebaseManager.getServerNow()
+                cachedLastActiveMs[uuid] = FirebaseManager.getServerNow()
                 cachedRemoteStatus[uuid] = "active"
                 checkForegroundServiceStatePublic()
                 android.util.Log.d("SettingsViewModel", "linkDevice: Firebase write complete for uuid=$uuid")
             } catch (e: Exception) {
+                failedLinkWrites.add(uuid)
                 android.util.Log.e("SettingsViewModel", "linkDevice: Firebase write FAILED for uuid=$uuid", e)
             } finally {
                 pendingLinkWrites.remove(uuid)
@@ -294,9 +399,12 @@ class SettingsViewModel(
     fun unlinkLinkedDevice(uuid: String) {
         // Fully remove from local storage so list stays clean immediately
         settingsManager.removeLinkedDeviceKey(uuid)
-        deviceListeners[uuid]?.let { listener ->
+        cachedLastSeenMs.remove(uuid)
+        cachedLastActiveMs.remove(uuid)
+        cachedRemoteStatus.remove(uuid)
+        failedLinkWrites.remove(uuid)
+        deviceListeners.remove(uuid)?.let { listener ->
             firebaseManager.devicesRef.child(uuid).removeEventListener(listener)
-            deviceListeners.remove(uuid)
         }
         refreshLinkedDevices()
         checkForegroundServiceStatePublic()
@@ -321,11 +429,14 @@ class SettingsViewModel(
     }
     
     fun renameLinkedDevice(uuid: String, newName: String) {
-        settingsManager.updateLinkedDeviceName(uuid, newName)
+        if (!Regex("^[a-zA-Z0-9_-]{10,64}$").matches(uuid)) return
+        val clamped = newName.trim().take(60)
+        if (clamped.isEmpty()) return
+        settingsManager.updateLinkedDeviceName(uuid, clamped)
         viewModelScope.launch {
             try {
                 firebaseManager.ensureAuthUid()
-                firebaseManager.devicesRef.child(uuid).child("name").setValue(newName).await()
+                firebaseManager.devicesRef.child(uuid).child("name").setValue(clamped).await()
             } catch (_: Exception) {}
         }
         refreshLinkedDevices()
@@ -482,17 +593,15 @@ class SettingsViewModel(
     
     fun checkForegroundServiceStatePublic() {
         val enabled = _isSyncEnabled.value
-        // In notification-only mode, the app is always "active" if sync is enabled
-        val status = if (!enabled) "paused" else "active"
+        val uuids = settingsManager.getAllLinkedDeviceKeys().keys.toList()
 
-        viewModelScope.launch {
-            val uuids = _linkedDevices.value.map { it.id }
+        viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
             if (uuids.isNotEmpty()) {
-                firebaseManager.updateSyncState(uuids, status == "active", status)
+                firebaseManager.updateSyncState(uuids, enabled)
             }
         }
 
-        if (status == "active") {
+        if (enabled) {
             com.opensourcebhaiya.otpsync.service.ServiceHelper.startForegroundService(context)
         } else {
             com.opensourcebhaiya.otpsync.service.ServiceHelper.stopForegroundService(context)
@@ -515,7 +624,10 @@ class SettingsViewModel(
     override fun onCleared() {
         super.onCleared()
         try {
-            otpPrefs.unregisterOnSharedPreferenceChangeListener(prefListener)
+            otpPrefs.unregisterOnSharedPreferenceChangeListener(otpPrefListener)
+        } catch (_: Exception) {}
+        try {
+            settingsManager.unregisterPrefsListener(securePrefListener)
         } catch (_: Exception) {}
         deviceListeners.forEach { (uuid, listener) ->
             try {
@@ -524,6 +636,7 @@ class SettingsViewModel(
         }
         deviceListeners.clear()
         cachedLastSeenMs.clear()
+        cachedLastActiveMs.clear()
         cachedRemoteStatus.clear()
     }
 

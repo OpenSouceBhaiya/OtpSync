@@ -46,10 +46,14 @@ fun SegmentedOtpDisplay(
         contentAlignment = Alignment.CenterStart
     ) {
         if (isShortCode) {
-            val spacing = 8.dp
+            val spacing = if (code.length > 6) 4.dp else 8.dp
             val boxSize = ((maxWidth - spacing * (code.length - 1).coerceAtLeast(0)) / code.length.coerceAtLeast(1))
-                .coerceIn(34.dp, 48.dp)
-            val fontSize = if (boxSize < 42.dp) 19.sp else 24.sp
+                .coerceIn(24.dp, 48.dp)
+            val fontSize = when {
+                boxSize < 30.dp -> 15.sp
+                boxSize < 42.dp -> 19.sp
+                else -> 24.sp
+            }
             // Segmented spaced boxes layout
             Row(
                 horizontalArrangement = Arrangement.spacedBy(spacing),

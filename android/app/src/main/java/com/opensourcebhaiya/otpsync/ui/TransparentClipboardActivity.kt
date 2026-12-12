@@ -87,6 +87,8 @@ class TransparentClipboardActivity : Activity() {
         root.addView(pill, params)
         setContentView(root)
         pill.animate().alpha(1f).setDuration(150).start()
+        // Fallback safety timeout so this transparent overlay never stays alive if OS blocks window focus
+        mainHandler.postDelayed(finishRunnable, 2000L)
     }
 
     override fun onResume() {

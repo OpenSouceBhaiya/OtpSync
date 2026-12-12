@@ -56,7 +56,10 @@ class MainActivity : FragmentActivity() {
 
     // Lazy initialization of our dependencies
     private val settingsManager by lazy { SettingsManager(applicationContext) }
-    private val firebaseManager by lazy { com.opensourcebhaiya.otpsync.data.FirebaseManager() }
+    private val firebaseManager by lazy {
+        (applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
+            ?: com.opensourcebhaiya.otpsync.data.FirebaseManager()
+    }
     private val otpRepository by lazy { OtpRepository(applicationContext, settingsManager, firebaseManager) }
     private val biometricHelper by lazy { BiometricHelper(this) }
 
@@ -80,6 +83,9 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         // Reset adaptive polling to fast interval when app is opened
         com.opensourcebhaiya.otpsync.AppState.lastActiveTimeMs = System.currentTimeMillis()
+        try {
+            settingsViewModel.refreshDevicePresenceFast()
+        } catch (_: Exception) {}
     }
 
     private val currentIntent = kotlinx.coroutines.flow.MutableStateFlow<Intent?>(null)
@@ -107,11 +113,6 @@ class MainActivity : FragmentActivity() {
         // Wrap non-critical startup tasks in try-catch so they never block UI or crash dialog display
         try {
             settingsManager.incrementAppOpenCount()
-
-            // Self-heal: Ensure sync engine is active by default so OTP extraction is always running
-            if (!settingsManager.isSyncEnabled()) {
-                settingsManager.setSyncEnabled(true)
-            }
 
             // Revive & rebind NotificationListenerService in case Android OS disconnected it after APK update
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
@@ -269,10 +270,15 @@ class MainActivity : FragmentActivity() {
                             var registered = false
                             if (connectivityManager != null) {
                                 try {
-                                    val request = android.net.NetworkRequest.Builder().addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
-                                    connectivityManager.registerNetworkCallback(request, callback)
+                                    connectivityManager.registerDefaultNetworkCallback(callback)
                                     registered = true
-                                } catch (_: Exception) {}
+                                } catch (_: Exception) {
+                                    try {
+                                        val request = android.net.NetworkRequest.Builder().addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+                                        connectivityManager.registerNetworkCallback(request, callback)
+                                        registered = true
+                                    } catch (_: Exception) {}
+                                }
                                 val active = connectivityManager.activeNetwork
                                 val caps = connectivityManager.getNetworkCapabilities(active)
                                 trySend(caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true)
@@ -305,6 +311,7 @@ class MainActivity : FragmentActivity() {
                                 if (!dismissedOffline) showOverlay = true
                             } else {
                                 dismissedOffline = false
+                                settingsViewModel.refreshDevicePresenceFast()
                                 if (showOverlay) {
                                     kotlinx.coroutines.delay(2000)
                                     showOverlay = false
@@ -322,7 +329,10 @@ class MainActivity : FragmentActivity() {
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .background(Color(0xE60F0C16))
-                                    .clickable(interactionSource = overlayInteraction, indication = null) {},
+                                    .then(
+                                        if (!isOnline) Modifier.clickable(interactionSource = overlayInteraction, indication = null) {}
+                                        else Modifier
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
                                 androidx.compose.animation.AnimatedContent(

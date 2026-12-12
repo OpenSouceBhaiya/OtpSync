@@ -19,6 +19,7 @@ object OtpCache {
     private val recentOtps = mutableListOf<CachedOtpRecord>()
     private const val MAX_RETENTION_MS = 600_000L // 10-minute maximum retention window. After 10 mins, resets to fresh normal OTP
     private const val SAME_CHANNEL_DEBOUNCE_MS = 5_000L // 5s debounce window for duplicate notification bursts
+    private const val SIMULTANEOUS_BURST_WINDOW_MS = 20_000L // 20s window for simultaneous multi-channel arrivals; later arrival = genuine resend
 
     fun resolveChannel(sourcePackage: String, accountName: String): String {
         val pkg = sourcePackage.lowercase()
@@ -56,7 +57,11 @@ object OtpCache {
             if ("SMS" !in existing.sources) {
                 existing.sources.add("SMS")
                 existing.lastTimestamp = now
-                OtpArrivalStatus.SIMULTANEOUS_BURST
+                if (elapsed <= SIMULTANEOUS_BURST_WINDOW_MS) {
+                    OtpArrivalStatus.SIMULTANEOUS_BURST
+                } else {
+                    OtpArrivalStatus.RESENT_SAME_CODE
+                }
             } else if (elapsed < SAME_CHANNEL_DEBOUNCE_MS) {
                 // Duplicate SMS intent burst within 5 seconds
                 OtpArrivalStatus.SAME_SMS_DUPLICATE
@@ -102,7 +107,12 @@ object OtpCache {
 
         // 2. Additional source channel arrived with the same OTP (e.g. came on SMS, now arrives on Truecaller or Gmail)
         existing.sources.add(channel)
-        return OtpArrivalStatus.SIMULTANEOUS_BURST
+        existing.lastTimestamp = now
+        return if (elapsed <= SIMULTANEOUS_BURST_WINDOW_MS) {
+            OtpArrivalStatus.SIMULTANEOUS_BURST
+        } else {
+            OtpArrivalStatus.RESENT_SAME_CODE
+        }
     }
 
     @Synchronized

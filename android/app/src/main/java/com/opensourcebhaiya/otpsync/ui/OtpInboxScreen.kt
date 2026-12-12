@@ -134,13 +134,20 @@ fun OtpInboxScreen(viewModel: OtpHistoryViewModel, settingsViewModel: SettingsVi
             }
             is HistoryUiState.Success -> {
                 val allOtps = (uiState as HistoryUiState.Success).otps
+                var inboxNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        delay(15_000L)
+                        inboxNowMs = System.currentTimeMillis()
+                    }
+                }
                 val filteredOtps = allOtps.filter { otp ->
                     val matchesSearch = otp.sender.contains(searchQuery, ignoreCase = true) || 
                                         otp.subject.contains(searchQuery, ignoreCase = true) ||
                                         otp.code.contains(searchQuery, ignoreCase = true)
                     
-                    val expiresAtMs = otp.expiresAt ?: (otp.receivedAt + 10 * 60 * 1000L)
-                    val isExpired = System.currentTimeMillis() > expiresAtMs
+                    val expiresAtMs = otp.expiresAt?.takeIf { it > otp.receivedAt + 30_000L } ?: (otp.receivedAt + 10 * 60 * 1000L)
+                    val isExpired = inboxNowMs > expiresAtMs
 
                     val matchesTab = when (selectedTab) {
                         1 -> !otp.isUsed && !isExpired
@@ -168,7 +175,7 @@ fun OtpInboxScreen(viewModel: OtpHistoryViewModel, settingsViewModel: SettingsVi
                             val grouped = filteredOtps.groupBy { it.sender }
                             grouped.forEach { (sender, otps) ->
                                 val isExpanded = expandedSenders.contains(sender)
-                                item {
+                                item(key = "header_$sender") {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -355,9 +362,6 @@ fun InboxOtpCard(otp: OtpEntity, viewModel: OtpHistoryViewModel, currentLang: co
                     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
                     TextButton(onClick = {
                         com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(context, "OTP", otp.code)
-                        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
-                            com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "OTP Copied", android.widget.Toast.LENGTH_SHORT)
-                        }
                         haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                     }) {
                         Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("copy_action", currentLang), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)

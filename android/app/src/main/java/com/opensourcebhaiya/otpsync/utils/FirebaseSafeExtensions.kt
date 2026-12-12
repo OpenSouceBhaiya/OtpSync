@@ -30,10 +30,14 @@ fun DataSnapshot?.safeBoolean(default: Boolean = false): Boolean {
         when (val v = this.value) {
             is Boolean -> v
             is String -> v.equals("true", ignoreCase = true) || v == "1"
-            is Number -> v.toInt() != 0
+            is Number -> v.toLong() != 0L || v.toDouble() != 0.0
             is Map<*, *> -> {
                 val sub = v["active"] ?: v["enabled"] ?: v["value"] ?: v["status"]
-                if (sub is Boolean) sub else sub?.toString()?.equals("true", ignoreCase = true) == true
+                when (sub) {
+                    is Boolean -> sub
+                    is Number -> sub.toLong() != 0L
+                    else -> sub?.toString()?.let { it.equals("true", ignoreCase = true) || it == "1" } == true
+                }
             }
             else -> default
         }

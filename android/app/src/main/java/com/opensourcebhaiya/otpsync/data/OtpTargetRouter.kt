@@ -8,8 +8,8 @@ import kotlin.math.max
  * or bystander device leakage.
  */
 object OtpTargetRouter {
-    const val PC_ONLINE_THRESHOLD_MS = 30_000L         // 30s (offscreen heartbeat pulses every 8s)
-    const val FUTURE_SKEW_TOLERANCE_MS = 30_000L       // Tolerate up to 30s clock skew if offset not synced
+    const val PC_ONLINE_THRESHOLD_MS = 10_000L         // 10s (offscreen heartbeat pulses every 3s)
+    const val FUTURE_SKEW_TOLERANCE_MS = 15_000L       // Tolerate up to 15s clock skew if offset not synced
     const val FRESH_INTENT_THRESHOLD_MS = 120_000L     // 2m window after explicit click/submit/OTP-screen/API trigger
     const val ACTIVE_AUTH_THRESHOLD_MS = 180_000L      // 3m window for live-refreshed login/checkout sessions
     const val RECENT_ACTIVITY_THRESHOLD_MS = 180_000L  // 3m recent human interaction window
@@ -21,6 +21,7 @@ object OtpTargetRouter {
         val keyBase64: String,
         val exists: Boolean = true,
         val status: String? = null,
+        val syncEnabled: Boolean = true,
         val lastSeen: Long = 0L,
         val lastActive: Long = 0L,
         val isIdle: Boolean = false,
@@ -219,7 +220,8 @@ object OtpTargetRouter {
             "expires", "requested", "request", "authorize", "confirm", "trans",
             "transfer", "order", "payment", "transaction", "amount", "ref", "number",
             "sent", "email", "phone", "mobile", "team", "support", "help", "click",
-            "link", "below", "here", "only", "security", "alert", "notice", "info"
+            "link", "below", "here", "only", "security", "alert", "notice", "info",
+            "accounts", "secure", "auth", "verify", "online", "netbanking", "myaccount"
         )
         for (w in words) {
             val mapped = shorthandMap[w]
@@ -235,10 +237,12 @@ object OtpTargetRouter {
 
     private fun tokenMatchesHostOrTitle(token: String, hosts: Set<String>, titles: Set<String>): Boolean {
         if (token.isBlank()) return false
+        val genericSubdomains = setOf("www", "m", "app", "login", "signin", "auth", "accounts", "netbanking", "secure")
         val hostHit = hosts.any { host ->
             if (host.contains(token)) return@any true
-            val firstLabel = host.split(".").firstOrNull() ?: ""
-            firstLabel.length >= 3 && (token.contains(firstLabel) || shorthandMap[firstLabel] == token)
+            val labels = host.split(".")
+            val meaningfulLabel = labels.firstOrNull { it !in genericSubdomains } ?: labels.firstOrNull() ?: ""
+            meaningfulLabel.length >= 3 && (token.contains(meaningfulLabel) || shorthandMap[meaningfulLabel] == token)
         }
         if (hostHit) return true
         return titles.any { title -> title.contains(token) }
@@ -253,7 +257,7 @@ object OtpTargetRouter {
             return DeviceTargetCandidate(data.uuid, data.keyBase64, 4, 0L, 0L, 0L, isSystemActive = false)
         }
 
-        if (data.status == "terminated" || data.status == "paused" || data.status == "inactive" || data.status != "active") {
+        if (!data.syncEnabled || data.status == "terminated" || data.status == "paused" || data.status == "inactive" || data.status != "active") {
             return DeviceTargetCandidate(data.uuid, data.keyBase64, 4, 0L, data.lastActive, data.lastSeen, isSystemActive = false)
         }
 

@@ -66,7 +66,12 @@ fun AppNavigation(
 ) {
     val navController = rememberNavController()
     val context = androidx.compose.ui.platform.LocalContext.current
-    val isConfigured by settingsViewModel.isConfigured.collectAsState(initial = true)
+    val isConfigured by settingsViewModel.isConfigured.collectAsState()
+    LaunchedEffect(isConfigured) {
+        if (isConfigured) {
+            otpViewModel.checkSetupAndLoad()
+        }
+    }
     
     LaunchedEffect(currentIntent) {
         currentIntent?.data?.let { uri ->
@@ -206,7 +211,7 @@ fun AppNavigation(
                         onClick = {
                             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                             navController.navigate(screen.route) {
-                                popUpTo(navController.graph.findStartDestination().id) {
+                                popUpTo(Screen.Home.route) {
                                     saveState = true
                                 }
                                 launchSingleTop = true
@@ -484,6 +489,7 @@ fun SplashScreen(
         }
     }
 
+    val currentIsReady by rememberUpdatedState(isReady)
     LaunchedEffect(key1 = true) {
         startAnimation = true
         val minDelay = 1000L // Exactly 1.0s branded intro
@@ -491,7 +497,7 @@ fun SplashScreen(
         kotlinx.coroutines.delay(minDelay)
         
         // On slower devices where backend is still loading, wait until ready (safety cap of 1.5s max)
-        while (!isReady && (System.currentTimeMillis() - startTime) < 1500L) {
+        while (!currentIsReady && (System.currentTimeMillis() - startTime) < 1500L) {
             kotlinx.coroutines.delay(100)
         }
         triggerTimeout()

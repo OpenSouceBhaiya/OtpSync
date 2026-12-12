@@ -261,6 +261,7 @@ class SettingsManager(context: Context) {
     fun addLinkedDeviceKey(uuid: String, keyBase64: String, name: String, browser: String, dateLinked: String) {
         val uuids = getLinkedDeviceUuids().toMutableSet()
         uuids.add(uuid)
+        val now = System.currentTimeMillis()
         sharedPreferences.edit()
             .putStringSet(KEY_LINKED_DEVICE_UUIDS, uuids)
             .putString("device_key_$uuid", keyBase64)
@@ -268,6 +269,11 @@ class SettingsManager(context: Context) {
             .putString("device_browser_$uuid", browser)
             .putString("device_date_$uuid", dateLinked)
             .putString("device_status_$uuid", "active")
+            .putLong("device_last_seen_$uuid", now)
+            .putLong("device_last_active_$uuid", now)
+            .putBoolean("device_is_idle_$uuid", false)
+            .putBoolean("device_sync_enabled_$uuid", true)
+            .putLong("device_added_at_$uuid", now)
             .apply()
     }
 
@@ -282,11 +288,37 @@ class SettingsManager(context: Context) {
             .remove("device_date_$uuid")
             .remove("device_status_$uuid")
             .remove("device_last_otp_time_$uuid")
+            .remove("device_last_seen_$uuid")
+            .remove("device_last_active_$uuid")
+            .remove("device_is_idle_$uuid")
+            .remove("device_sync_enabled_$uuid")
+            .remove("device_added_at_$uuid")
             .apply()
     }
 
     fun updateLinkedDeviceStatus(uuid: String, status: String) {
         sharedPreferences.edit().putString("device_status_$uuid", status).apply()
+    }
+
+    fun updateLinkedDevicePresence(
+        uuid: String,
+        status: String,
+        lastSeenMs: Long,
+        lastActiveMs: Long,
+        isIdle: Boolean,
+        syncEnabled: Boolean,
+        name: String? = null,
+        lastOtpTime: String? = null
+    ) {
+        val editor = sharedPreferences.edit()
+            .putString("device_status_$uuid", status)
+            .putBoolean("device_is_idle_$uuid", isIdle)
+            .putBoolean("device_sync_enabled_$uuid", syncEnabled)
+        if (lastSeenMs > 0L) editor.putLong("device_last_seen_$uuid", lastSeenMs)
+        if (lastActiveMs > 0L) editor.putLong("device_last_active_$uuid", lastActiveMs)
+        if (name != null) editor.putString("device_name_$uuid", name)
+        if (lastOtpTime != null) editor.putString("device_last_otp_time_$uuid", lastOtpTime)
+        editor.apply()
     }
     
     fun updateLinkedDeviceName(uuid: String, name: String) {
@@ -295,6 +327,14 @@ class SettingsManager(context: Context) {
     
     fun updateLinkedDeviceLastOtpTime(uuid: String, time: String) {
         sharedPreferences.edit().putString("device_last_otp_time_$uuid", time).apply()
+    }
+
+    fun registerPrefsListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) {
+        sharedPreferences.registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun unregisterPrefsListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) {
+        sharedPreferences.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
     fun getLinkedDeviceName(uuid: String): String {
@@ -326,15 +366,34 @@ class SettingsManager(context: Context) {
     }
 
     fun getLinkedDevicesMetadata(): List<com.opensourcebhaiya.otpsync.ui.LinkedDevice> {
-        val uuids = getLinkedDeviceUuids()
+        val uuids = getLinkedDeviceUuids().sortedBy { uuid ->
+            sharedPreferences.getLong("device_added_at_$uuid", 0L)
+        }
         val devices = mutableListOf<com.opensourcebhaiya.otpsync.ui.LinkedDevice>()
         for (uuid in uuids) {
             val name = sharedPreferences.getString("device_name_$uuid", "Unknown PC") ?: "Unknown PC"
             val browser = sharedPreferences.getString("device_browser_$uuid", "Chrome") ?: "Chrome"
             val date = sharedPreferences.getString("device_date_$uuid", "") ?: ""
-            val status = sharedPreferences.getString("device_status_$uuid", "active") ?: "active"
+            val status = sharedPreferences.getString("device_status_$uuid", "inactive") ?: "inactive"
             val lastOtp = sharedPreferences.getString("device_last_otp_time_$uuid", null)
-            devices.add(com.opensourcebhaiya.otpsync.ui.LinkedDevice(uuid, name, browser, date, status, lastOtp))
+            val lastSeenMs = sharedPreferences.getLong("device_last_seen_$uuid", 0L)
+            val lastActiveMs = sharedPreferences.getLong("device_last_active_$uuid", 0L)
+            val isIdle = sharedPreferences.getBoolean("device_is_idle_$uuid", false)
+            val syncEnabled = sharedPreferences.getBoolean("device_sync_enabled_$uuid", true)
+            devices.add(
+                com.opensourcebhaiya.otpsync.ui.LinkedDevice(
+                    id = uuid,
+                    name = name,
+                    browser = browser,
+                    dateLinked = date,
+                    status = status,
+                    lastOtpCapturedTime = lastOtp,
+                    lastSeenMs = lastSeenMs,
+                    lastActiveMs = lastActiveMs,
+                    isIdle = isIdle,
+                    syncEnabled = syncEnabled
+                )
+            )
         }
         return devices
     }

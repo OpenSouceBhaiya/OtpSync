@@ -100,9 +100,13 @@ fun SettingsScreen(
                 val notifGranted = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
                 val overlayGranted = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) android.provider.Settings.canDrawOverlays(context) else true
                 
-                // Force sync the app state with OS state since SettingsScreen is where OS permissions are managed
-                viewModel.setInstantSyncEnabled(notifGranted)
-                viewModel.setClipboardCopyEnabled(overlayGranted)
+                // Force sync only when OS state changed so we don't overwrite instant_sync_enabled_time on every visit
+                if (viewModel.isInstantSyncEnabled.value != notifGranted) {
+                    viewModel.setInstantSyncEnabled(notifGranted)
+                }
+                if (viewModel.isClipboardCopyEnabled.value != overlayGranted) {
+                    viewModel.setClipboardCopyEnabled(overlayGranted)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -110,6 +114,18 @@ fun SettingsScreen(
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
+
+    val notificationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+        onResult = { _ ->
+            // Launch the notification listener settings unconditionally after the prompt
+            try {
+                context.startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            } catch (e: Exception) {
+                android.util.Log.e("Settings", "Failed to open notification settings", e)
+            }
+        }
+    )
 
     var showNotificationDisclosure by remember { mutableStateOf(false) }
 
@@ -145,7 +161,13 @@ fun SettingsScreen(
                     onClick = {
                         showNotificationDisclosure = false
                         try {
-                            context.startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+                                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                context.startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+                            }
                         } catch (e: Exception) {
                             android.util.Log.e("Settings", "Failed to open notification settings", e)
                         }
@@ -175,18 +197,6 @@ fun SettingsScreen(
         }
     )
 
-    val notificationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
-        onResult = { _ ->
-            // Launch the notification listener settings unconditionally after the prompt
-            try {
-                context.startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            } catch (e: Exception) {
-                android.util.Log.e("Settings", "Failed to open notification settings", e)
-            }
-        }
-    )
-
     val batteryOptLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
         onResult = { _ ->
@@ -202,10 +212,11 @@ fun SettingsScreen(
     Box(modifier = Modifier.fillMaxSize().background(DarkBackground), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = 600.dp)
-                .padding(24.dp)
-                .verticalScroll(scrollState),
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .verticalScroll(scrollState)
+                .padding(24.dp),
             horizontalAlignment = Alignment.Start
         ) {
             Spacer(modifier = Modifier.height(24.dp))
@@ -701,7 +712,7 @@ fun SettingsScreen(
                                             }
                                         )
                                     } else {
-                                        viewModel.setBiometricEnabled(false)
+                                        com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Authentication unavailable on this screen", android.widget.Toast.LENGTH_SHORT)
                                     }
                                 }
                             }

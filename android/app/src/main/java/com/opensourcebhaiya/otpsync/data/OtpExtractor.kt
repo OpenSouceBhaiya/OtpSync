@@ -187,8 +187,8 @@ object OtpExtractor {
     private val invisibleCharsRegex = Regex("[\\u200B\\u200C\\u200D\\uFEFF]")
     private val leadingQuoteRegex = Regex("(?<=[^\\w]|^)[\"'\\[\\]()<>]+(?=\\d)")
     private val trailingQuoteRegex = Regex("(?<=\\d)[\"'\\[\\]()<>]+(?=[^\\w]|$)")
-    private val helplineMaskRegex = Regex("(?i)\\b(?:1800|1860|1900|1901|1[- ]?800)[- ]*\\d{3,7}\\b")
-    private val contactHelplineMaskRegex = Regex("(?i)\\b(contact(?:\\s+us)?(?:\\s+on|\\s+at)?|call(?:\\s+us)?(?:\\s+on|\\s+at)?|customer\\s+care(?:\\s*:)?|helpdesk(?:\\s*:)?|helpline(?:\\s*:)?|support(?:\\s*:)?|toll[- ]?free(?:\\s+(?:number|no\\.?)?)?(?:\\s*:)?|reach\\s+us(?:\\s+at)?|dial|fraud(?:\\s+activity)?(?:\\s*[,:]|\\s+please\\s+contact[:\\s]*))[ \\t]*[:=]?[ \\t]*(?:(?:number|no\\.?)\\s*[:=]?\\s*)?\\+?\\d{3,14}\\b")
+    private val helplineMaskRegex = Regex("(?i)\\b(?:1800|1860|1900|1901|1[- ]?800)(?:[- ]*\\d{3,7})+\\b")
+    private val contactHelplineMaskRegex = Regex("(?i)\\b(contact(?:\\s+us)?(?:\\s+on|\\s+at)?|call(?:\\s+us)?(?:\\s+on|\\s+at)?|customer\\s+care(?:\\s*:)?|helpdesk(?:\\s*:)?|helpline(?:\\s*:)?|support(?:\\s*:)?|toll[- ]?free(?:\\s+(?:number|no\\.?)?)?(?:\\s*:)?|reach\\s+us(?:\\s+at)?|dial|fraud(?:\\s+activity)?(?:\\s*[,:]|\\s+please\\s+contact[:\\s]*))[ \\t]*[:=]?[ \\t]*(?:(?:number|no\\.?)\\s*[:=]?\\s*)?(?:\\+?\\d{1,4}[- ]+){0,3}\\+?\\d{3,14}\\b")
 
     private val explicitOtpPrefixRegex = Regex("(?i)(?:otp|code|pin|passcode|código|clave|код|ओटीपी|पिन)\\s*(?:is|:|=|-|है)?\\s*$")
     private val maskedCardRegex = Regex("(?:ending(?:\\s+in|\\s+with)?|terminada\\s+en|terminata\\s+con|finissant\\s+par|endend\\s+auf|card|tarjeta|carte|karte|a/c|ac|account|cuenta|compte|konto|kart|المنتهي(?:\\s+برقم)?|खाता|कार्ड)\\s*[:#]?\\s*[*xX]*\\s*$")
@@ -237,11 +237,11 @@ object OtpExtractor {
         Regex("(?i)\\b(?:copy|copier|copiar|kopieren)\\s*(?:le\\s+code|el\\s+c[oó]digo|otp|code|pin|código|codigo|clave|код)?\\s*[:=–\\-#]?\\s*([0-9A-Za-z]{4,10})\\b"),
 
         // 3. Steam Guard specifically: 5 uppercase letters/digits
-        Regex("(?i)\\b(?:steam\\s+guard(?:\\s+(?:code|код|коડ|код|코드|コード|કોડ))?)\\s*(?:is|:|：|=|\u2013|-|\\s)\\s*([0-9A-Z]{5})\\b"),
+        Regex("(?i)\\b(?:steam\\s+guard(?:\\s+(?:code|код|코드|コード|કોડ))?)\\s*(?:is|:|：|=|\u2013|-|\\s)\\s*([0-9A-Z]{5})\\b"),
 
         // 4. Universal platform/service + OTP/code: "WhatsApp kodunuz: 829104", "Steam Guard 코드: 4LM7P", "Uber code: 4918"
         // Uses (?<![\p{L}\p{Nd}]) instead of \b so non-ASCII service names (e.g. টেলিগ্রাম) match cleanly.
-        Regex("(?i)(?<![\\p{L}\\p{Nd}])(?:whatsapp|telegram|uber|rapido|netflix|apple|google|microsoft|steam\\s*guard|dana|korail|turkcell|vodafone|blutv|novo\\s*banco|t-bank|т-банк|тинькофф|ozon|spotify|zomato|swiggy|flipkart|amazon|meesho|tata\\s*neu|irctc|당근|코레일|ডিজிட்டল|ડિજિટલ|дигитал|টেলিগ্রাম|ടെலிகிராம்|టెలిగ్రామ్)\\s+(?:[\\p{L}'-]+\\s+){0,5}(?:code|otp|pin|passcode|kod(?:u|unuz)?|şifre(?:niz)?|codice|código|codigo|clave|senha|رمز|كود|код|пароль|कोड|কোড|కోడ్|குறியீடு|코드|コード|કોડ|પિન|વાપરો|ఉపయోగించండి|பயன்படுத்தவும்|பયன்படுத்தவும்)(?:\\s+[^0-9\\s\\n\\r]{1,15}){0,2}[ \\t:=–\\-#।]{0,4}(\\d[0-9A-Za-z]{3,9})(?![0-9A-Za-z])"),
+        Regex("(?i)(?<![\\p{L}\\p{Nd}])(?:whatsapp|telegram|uber|rapido|netflix|apple|google|microsoft|steam\\s*guard|dana|korail|turkcell|vodafone|blutv|novo\\s*banco|t-bank|т-банк|тинькофф|ozon|spotify|zomato|swiggy|flipkart|amazon|meesho|tata\\s*neu|irctc|당근|코레일|ডিজிட்டল|ડિજિટલ|дигитал|টেলিগ্রাম|ടെலிகிராம்|టెలిగ్రామ్)\\s+(?:[\\p{L}'-]+\\s+){0,5}(?:code|otp|pin|passcode|kod(?:u|unuz)?|şifre(?:niz)?|codice|código|codigo|clave|senha|رمز|كود|код|пароль|कोड|কোড|కోడ్|குறியீடு|코드|コード|કોડ|પિન|વાપરો|ఉపయోగించండి|பயன்படுத்தவும்)(?:\\s+[^0-9\\s\\n\\r]{1,15}){0,2}[ \\t:=–\\-#।]{0,4}(\\d[0-9A-Za-z]{3,9})(?![0-9A-Za-z])"),
 
         // 4b. Universal code keyword + platform: "Kode WhatsApp: 829104", "Код WhatsApp: 829-104", "টেলিগ্রাম কোড: 49201"
         Regex("(?i)(?<![\\p{L}\\p{Nd}])(?:code|otp|pin|passcode|kod(?:u|unuz)?|kode|şifre(?:niz)?|codice|código|codigo|clave|senha|mot\\s+de\\s+passe|رمز|كود|[Кк]од|[Пп]ароль|код|пароль|কোড|కోడ్|குறியீடு|코드|コード|કોડ)\\s+(?:(?:de|do|da|di|für|d'|para|для|for)\\s+(?:[\\p{L}]+\\s+)?){0,2}(?:whatsapp|telegram|uber|rapido|netflix|apple|google|microsoft|steam|dana|spotify|zomato|swiggy|flipkart|amazon|ozon|টেলিগ্রাম|ടെலிகிராம்|టెలిగ్రామ్)(?:\\s+[^0-9\\s\\n\\r]{1,15}){0,2}[ \\t:=–\\-#।]{0,4}(\\d[0-9A-Za-z]{3,9})(?![0-9A-Za-z])"),
@@ -281,7 +281,7 @@ object OtpExtractor {
         Regex("(?i)(?:otp|ओटीपी|सत्यापन\\s+कोड|सुरक्षा\\s+कोड|गुप्त\\s+कोड|वन[- ]?टाइम\\s+पासवर्ड|डिलीवरी\\s+ओटीपी|सत्यापन\\s+पिन|डिलीवरी\\s+पिन|गुप्त\\s+ओटीपी|प्रमाणीकरण\\s+कोड|पिन)[ \\t]*(?:hai|है|:|=|-)?[ \\t]*([0-9A-Za-z]{4,10})\\b"),
 
         // 11. Bengali assignment
-        Regex("(?i)(?:যাচাইকরণ\\s+কোড|নিশ্চিতকরণ\\s+কোড|সুরক্ষা\\s+কোড|লগইন\\s+ওটিপি|ওটিপি|নিরাপত্তা\\s+কোড|ভেরিফিケーション\\s+পিন|লগইন\\s+পিন|ডেলিভারি\\s+ওটিপি|যাচাইকরণ\\s+পিন|ওয়ান[- ]?টাইম\\s+পাসওয়ার্ড|রাইড\\s+শুরুর\\s+পিন)[ \\t]*(?:হল|হলো|:|—|-|=|\u0964)?[ \\t]*([0-9A-Za-z]{4,10})\\b"),
+        Regex("(?i)(?:যাচাইকরণ\\s+কোড|নিশ্চিতকরণ\\s+কোড|সুরক্ষা\\s+কোড|লগইন\\s+ওটিপি|ওটিপি|নিরাপত্তা\\s+কোড|ভেরিফিকেশন\\s+পিন|লগইন\\s+পিন|ডেলিভারি\\s+ওটিপি|যাচাইকরণ\\s+পিন|ওয়ান[- ]?টাইম\\s+পাসওয়ার্ড|রাইড\\s+শুরুর\\s+পিন)[ \\t]*(?:হল|হলো|:|—|-|=|\u0964)?[ \\t]*([0-9A-Za-z]{4,10})\\b"),
         Regex("(?i)(?<![\\p{L}\\p{Nd}])([0-9A-Za-z]{4,10})\\s+(?:(?:সুরক্ষা|যাচাইকরণ|লগইন|নিরাপত্তা)\\s+)?কোড(?![\\p{L}\\p{Nd}])"),
 
         // 12. Spanish
@@ -454,6 +454,12 @@ object OtpExtractor {
             m.groupValues.drop(1).filter { it.isNotEmpty() }.joinToString("")
         }
 
+        // 4.5 Mask universal toll-free and helpline numbers BEFORE chunkedDigitsRegex collapses hyphenated numbers (e.g. 1-800-123-4567)
+        normalized = normalized.replace(helplineMaskRegex, "[HELPLINE]")
+        normalized = normalized.replace(contactHelplineMaskRegex) { m ->
+            "${m.groupValues[1]} [HELPLINE]"
+        }
+
         // 5. Collapse 2-4 digit chunks separated by hyphens or spaces up to 10 total digits: e.g. "849-201-92" -> "84920192", "829-104" -> "829104", "392 810" -> "392810"
         normalized = normalized.replace(chunkedDigitsRegex) { m ->
             val g1 = m.groupValues[1]
@@ -478,10 +484,8 @@ object OtpExtractor {
         normalized = normalized.replace(leadingQuoteRegex, " ")
         normalized = normalized.replace(trailingQuoteRegex, " ")
 
-        // 9. Mask universal toll-free and helpline numbers (e.g. 18001030, 18001234, 1800 1030, 1800-123-456, 1860-xxx)
+        // 9. Second pass helpline masking after chunkedDigitsRegex in case compact numbers formed
         normalized = normalized.replace(helplineMaskRegex, "[HELPLINE]")
-
-        // 9b. Mask numbers following contact/helpline/toll-free labels
         normalized = normalized.replace(contactHelplineMaskRegex) { m ->
             "${m.groupValues[1]} [HELPLINE]"
         }
@@ -938,6 +942,7 @@ object OtpExtractor {
     }
 
     private fun extractExpiry(text: String, receivedTimeMs: Long): Long? {
+        val baseTimeMs = if (receivedTimeMs > 0L) receivedTimeMs else System.currentTimeMillis()
         expiryAbsolutePattern.find(text)?.let { match ->
             try {
                 val hr = match.groupValues[1].toInt()
@@ -948,13 +953,13 @@ object OtpExtractor {
                 calendar.set(java.util.Calendar.SECOND, 0)
                 var expMs = calendar.timeInMillis
                 
-                if (expMs < receivedTimeMs) {
+                if (expMs < baseTimeMs) {
                     expMs += 24 * 60 * 60 * 1000L
                 }
                 
-                val diffMs = expMs - receivedTimeMs
+                val diffMs = expMs - baseTimeMs
                 if (diffMs in 60000L..86400000L) {
-                    val finalExp = if (diffMs > 15 * 60 * 1000L) receivedTimeMs + 15 * 60 * 1000L else expMs
+                    val finalExp = if (diffMs > 15 * 60 * 1000L) baseTimeMs + 15 * 60 * 1000L else expMs
                     if (finalExp > System.currentTimeMillis() + 30_000L) {
                         return finalExp
                     }
@@ -979,7 +984,7 @@ object OtpExtractor {
                 diffMs = 15 * 60 * 1000L
             }
             
-            val calculated = receivedTimeMs + diffMs
+            val calculated = baseTimeMs + diffMs
             if (calculated > System.currentTimeMillis() + 30_000L) {
                 return calculated
             }

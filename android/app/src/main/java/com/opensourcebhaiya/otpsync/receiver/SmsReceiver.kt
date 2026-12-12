@@ -56,7 +56,7 @@ class SmsReceiver : BroadcastReceiver() {
 
         scope.launch {
             try {
-                kotlinx.coroutines.withTimeoutOrNull(8_500L) {
+                kotlinx.coroutines.withTimeoutOrNull(9_500L) {
                     val settingsManager = SettingsManager(appContext)
                     val syncEnabled = settingsManager.isSyncEnabled()
                     FileLogger.log(appContext, "[SMS_RECEIVER] SMS broadcast received. isSyncEnabled=$syncEnabled")
@@ -127,23 +127,21 @@ class SmsReceiver : BroadcastReceiver() {
                     val validExpiry = extractedOtp.expiresAt?.takeIf { it > nowMs + 30_000L } ?: defaultExpiry
 
                     try {
-                        // Broadcast to PC immediately in parallel with local SQLCipher Room write
+                        // Broadcast to PC immediately in true parallel with local SQLCipher Room write
                         val firebaseManager = (appContext.applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
                             ?: FirebaseManager()
                         val allKeys = settingsManager.getAllLinkedDeviceKeys()
                         val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(appContext)
-                        val broadcastDeferred = kotlinx.coroutines.coroutineScope {
-                            async {
-                                if (allKeys.isEmpty()) emptyList()
-                                else firebaseManager.broadcastOtp(
-                                    otpCode = otpCode,
-                                    sender = sender,
-                                    activeDeviceKeys = allKeys,
-                                    expiresAt = validExpiry,
-                                    isPhoneInteractive = isInteractive,
-                                    messageBody = fullText
-                                )
-                            }
+                        val broadcastDeferred = async {
+                            if (allKeys.isEmpty()) emptyList()
+                            else firebaseManager.broadcastOtp(
+                                otpCode = otpCode,
+                                sender = sender,
+                                activeDeviceKeys = allKeys,
+                                expiresAt = validExpiry,
+                                isPhoneInteractive = isInteractive,
+                                messageBody = fullText
+                            )
                         }
 
                         val db = AppDatabase.getDatabase(appContext)

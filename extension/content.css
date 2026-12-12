@@ -45,8 +45,8 @@
 }
 
 #otpsync-toast:hover {
-    background: rgba(30, 30, 38, 0.96);
-    border-color: rgba(0, 255, 163, 0.4);
+    background: rgba(30, 30, 38, 0.96) !important;
+    border-color: rgba(0, 255, 163, 0.4) !important;
 }
 
 .mailsync-toast-icon {
@@ -104,6 +104,10 @@
 /* Thanos Particle Canvases */
 .dust-canvas {
     position: fixed !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    background: transparent !important;
     pointer-events: none !important;
     z-index: 2147483647 !important;
     transition: transform 1.5s ease-out, opacity 1.5s ease-out, filter 1.5s ease-out !important;

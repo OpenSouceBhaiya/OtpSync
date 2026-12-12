@@ -74,7 +74,7 @@ header {
 
 /* Status variants for logo */
 .logo-container.status-warning::before {
-    background: #FFAA00;
+    background: #f59e0b;
 }
 
 .logo-container.status-error::before {
@@ -329,11 +329,11 @@ h2 { font-size: 17px; font-weight: 600; margin-bottom: 6px; }
 .paused-icon {
     width: 80px; height: 80px;
     border-radius: 50%;
-    background: rgba(255,170,0,0.1);
+    background: rgba(245,158,11,0.12);
     display: flex; align-items: center; justify-content: center;
     margin-bottom: 24px;
-    border: 2px solid #FFAA00;
-    box-shadow: 0 0 24px rgba(255,170,0,0.2);
+    border: 2px solid #f59e0b;
+    box-shadow: 0 0 24px rgba(245,158,11,0.22);
 }
 
 /* ── Global Error Log ── */

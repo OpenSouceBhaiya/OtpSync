@@ -142,7 +142,9 @@ class FirebaseManager {
                 if (token.isNullOrBlank()) null else {
                     cachedUid = user.uid
                     cachedIdToken = token
-                    cachedTokenExpiryMs = tokenResult.expirationTimestamp.takeIf { it > nowLocked }
+                    val rawExp = tokenResult.expirationTimestamp
+                    val expMs = if (rawExp in 1L..9_999_999_999L) rawExp * 1000L else rawExp
+                    cachedTokenExpiryMs = expMs.takeIf { it > nowLocked }
                         ?: (nowLocked + 55 * 60 * 1000L)
                     (user.uid to token)
                 }
@@ -166,7 +168,9 @@ class FirebaseManager {
                         }
                     }
 
-                    override fun onCancelled(error: DatabaseError) {}
+                    override fun onCancelled(error: DatabaseError) {
+                        offsetListenerRegistered.set(false)
+                    }
                 })
         } catch (e: Exception) {
             offsetListenerRegistered.set(false)
@@ -218,6 +222,7 @@ class FirebaseManager {
         // Fast REST PUT first (~150ms) so RTDB has dateLinked + lastSeen immediately before listeners attach
         val restOk = withContext(Dispatchers.IO) {
             try {
+                var currentToken = idToken
                 val jsonPayload = JSONObject().apply {
                     restDeviceData.forEach { (k, v) ->
                         if (v is Map<*, *>) {
@@ -227,11 +232,20 @@ class FirebaseManager {
                         }
                     }
                 }.toString()
-                val req = Request.Builder()
-                    .url(appendAuthQuery("$RTDB_BASE_URL/devices/$uuid.json", idToken))
-                    .put(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                    .build()
-                httpClient.newCall(req).execute().use { resp -> resp.isSuccessful }
+                for (attempt in 0..1) {
+                    val req = Request.Builder()
+                        .url(appendAuthQuery("$RTDB_BASE_URL/devices/$uuid.json", currentToken))
+                        .put(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (resp.code == 401 && attempt == 0) {
+                            currentToken = ensureAuthUid(forceRefreshToken = true)?.second ?: return@withContext false
+                            return@use
+                        }
+                        return@withContext resp.isSuccessful
+                    }
+                }
+                false
             } catch (_: Exception) {
                 false
             }
@@ -241,7 +255,9 @@ class FirebaseManager {
             val sdkData = HashMap<String, Any>(restDeviceData).apply {
                 put("lastSeen", com.google.firebase.database.ServerValue.TIMESTAMP)
             }
-            devicesRef.child(uuid).setValue(sdkData).await()
+            withTimeoutOrNull(4000) {
+                devicesRef.child(uuid).setValue(sdkData).await()
+            } ?: throw IllegalStateException("Device link write timed out")
         }
     }
 
@@ -255,16 +271,103 @@ class FirebaseManager {
         }
     }
 
-    suspend fun updateSyncState(uuids: List<String>, isEnabled: Boolean, status: String = "active") {
-        ensureAuthUid()
-        for (uuid in uuids) {
-            if (!UUID_SAFE_REGEX.matches(uuid)) continue
-            try {
-                devicesRef.child(uuid).child("syncEnabled").setValue(isEnabled).await()
-                devicesRef.child(uuid).child("status").setValue(status).await()
-            } catch (e: Exception) {
-                Log.e("FirebaseManager", "Failed to update sync state for $uuid", e)
+    data class DeviceUiSnapshot(
+        val exists: Boolean,
+        val status: String? = null,
+        val name: String? = null,
+        val lastSeenMs: Long = 0L,
+        val lastActiveMs: Long = 0L,
+        val isIdle: Boolean = false,
+        val syncEnabled: Boolean = true,
+        val lastOtpCapturedTime: String? = null
+    )
+
+    suspend fun fetchDeviceStatusForUi(uuid: String): DeviceUiSnapshot? = withContext(Dispatchers.IO) {
+        if (!UUID_SAFE_REGEX.matches(uuid)) return@withContext null
+        try {
+            var (_, idToken) = ensureAuthUid() ?: return@withContext null
+            for (attempt in 0..1) {
+                val req = Request.Builder()
+                    .url(appendAuthQuery("$RTDB_BASE_URL/devices/$uuid.json", idToken))
+                    .header("Cache-Control", "no-cache")
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    updateOffsetFromHttpDate(resp.header("Date"))
+                    if (resp.code == 401 && attempt == 0) {
+                        idToken = ensureAuthUid(forceRefreshToken = true)?.second ?: return@withContext null
+                        return@use
+                    }
+                    if (!resp.isSuccessful) return@withContext null
+                    val body = resp.body?.string()?.trim() ?: return@withContext null
+                    if (body == "null" || body.isEmpty()) {
+                        return@withContext DeviceUiSnapshot(exists = false)
+                    }
+                    val json = JSONObject(body)
+                    return@withContext DeviceUiSnapshot(
+                        exists = true,
+                        status = json.optNonNullString("status", "").ifBlank { null },
+                        name = json.optNonNullString("name", "").ifBlank { null },
+                        lastSeenMs = json.optLong("lastSeen", 0L),
+                        lastActiveMs = json.optLong("lastActive", 0L),
+                        isIdle = json.optBoolean("isIdle", false),
+                        syncEnabled = if (json.has("syncEnabled") && !json.isNull("syncEnabled")) json.optBoolean("syncEnabled", true) else true,
+                        lastOtpCapturedTime = json.optNonNullString("lastOtpCapturedTime", "").ifBlank { null }
+                    )
+                }
             }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun updateSyncState(uuids: List<String>, isEnabled: Boolean, @Suppress("UNUSED_PARAMETER") status: String = "active") {
+        val validUuids = uuids.filter { UUID_SAFE_REGEX.matches(it) }
+        if (validUuids.isEmpty()) return
+        val auth = ensureAuthUid()
+        val payload = JSONObject().put("syncEnabled", isEnabled).toString()
+
+        coroutineScope {
+            validUuids.map { uuid ->
+                async(Dispatchers.IO) {
+                    var restOk = false
+                    if (auth != null) {
+                        try {
+                            var token = auth.second
+                            for (attempt in 0..1) {
+                                val req = Request.Builder()
+                                    .url(appendAuthQuery("$RTDB_BASE_URL/devices/$uuid.json", token))
+                                    .patch(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                                    .build()
+                                val shouldRetry = httpClient.newCall(req).execute().use { resp ->
+                                    if (resp.code == 401 && attempt == 0) {
+                                        true
+                                    } else {
+                                        restOk = resp.isSuccessful
+                                        false
+                                    }
+                                }
+                                if (shouldRetry) {
+                                    token = ensureAuthUid(forceRefreshToken = true)?.second ?: break
+                                } else {
+                                    break
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    if (!restOk) {
+                        try {
+                            withTimeoutOrNull(2500) {
+                                // Only update syncEnabled so Android never overwrites extension's online/offline presence 'status'
+                                devicesRef.child(uuid).child("syncEnabled").setValue(isEnabled).await()
+                            }
+                        } catch (e: Exception) {
+                            Log.e("FirebaseManager", "Failed to update sync state for $uuid", e)
+                        }
+                    }
+                }
+            }.awaitAll()
         }
     }
 
@@ -340,8 +443,8 @@ class FirebaseManager {
                             }
                         }
 
-                        // Non-blocking Live Peep ping after OTP is already written
-                        devicesRef.child(uuid).child("lastPeep").setValue(dispatchTime)
+                        // Non-blocking Live Peep ping after OTP is already written (matches RTDB rule 'livePeep')
+                        devicesRef.child(uuid).child("livePeep").setValue(dispatchTime)
 
                         synchronized(sentDeviceUuids) {
                             sentDeviceUuids.add(uuid)
@@ -351,16 +454,22 @@ class FirebaseManager {
                             "OTP dispatched to target PC $uuid (domainMatch=${candidate.hasDomainMatch}, recentIntent=${candidate.hasRecentIntent}, recentLogin=${candidate.hasRecentLogin}, focused=${candidate.isFocused})"
                         )
 
-                        // Auto-expire encrypted OTP from Firebase after 30 seconds; cancel any prior timer
+                        // Auto-expire encrypted OTP from Firebase after 30 seconds; atomically cancel any prior timer
                         // for the same UUID so an older OTP cannot delete a freshly re-sent OTP.
-                        activeExpiryJobs[uuid]?.cancel()
-                        val job = expiryScope.launch {
+                        lateinit var job: kotlinx.coroutines.Job
+                        job = expiryScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                             delay(30000)
                             try {
-                                otpsRef.child(uuid).removeValue().await()
+                                if (activeExpiryJobs[uuid] === job) {
+                                    otpsRef.child(uuid).removeValue().await()
+                                }
                             } catch (_: Exception) {}
                         }
-                        activeExpiryJobs[uuid] = job
+                        activeExpiryJobs.compute(uuid) { _, prev ->
+                            prev?.cancel()
+                            job
+                        }
+                        job.start()
                     } catch (e: Exception) {
                         Log.e("FirebaseManager", "Failed to dispatch OTP to $uuid", e)
                     }
@@ -469,14 +578,17 @@ class FirebaseManager {
         val openArr = json.opt("openDomains")
         if (openArr is JSONArray) {
             for (i in 0 until openArr.length()) {
+                if (openArr.isNull(i)) continue
                 val item = openArr.optString(i, "")
-                if (item.isNotBlank()) openDomains.add(item.lowercase())
+                if (item.isNotBlank() && item != "null") openDomains.add(item.lowercase())
             }
         } else if (openArr is JSONObject) {
             val keys = openArr.keys()
             while (keys.hasNext()) {
-                val item = openArr.optString(keys.next(), "")
-                if (item.isNotBlank()) openDomains.add(item.lowercase())
+                val k = keys.next()
+                if (openArr.isNull(k)) continue
+                val item = openArr.optString(k, "")
+                if (item.isNotBlank() && item != "null") openDomains.add(item.lowercase())
             }
         }
 
@@ -488,6 +600,7 @@ class FirebaseManager {
             keyBase64 = key,
             exists = true,
             status = json.optNonNullString("status", "").ifBlank { null },
+            syncEnabled = if (json.has("syncEnabled") && !json.isNull("syncEnabled")) json.optBoolean("syncEnabled", true) else true,
             lastSeen = json.optLong("lastSeen", 0L),
             lastActive = json.optLong("lastActive", 0L),
             isIdle = json.optBoolean("isIdle", false),
@@ -523,6 +636,7 @@ class FirebaseManager {
             keyBase64 = key,
             exists = true,
             status = snapshot.child("status").safeString(),
+            syncEnabled = if (snapshot.child("syncEnabled").exists()) snapshot.child("syncEnabled").safeBoolean(true) else true,
             lastSeen = snapshot.child("lastSeen").safeLong(),
             lastActive = snapshot.child("lastActive").safeLong(),
             isIdle = snapshot.child("isIdle").safeBoolean(),
@@ -571,7 +685,7 @@ class FirebaseManager {
         val parameterSpec = GCMParameterSpec(128, iv)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey, parameterSpec)
 
-        val safeSender = sender.replace("|", "-")
+        val safeSender = sender.replace("|", "-").trim().take(120)
         val payload = "$otpCode|$safeSender|$timestamp|$expiresAt|$targetUuid"
         val cipherText = cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
 

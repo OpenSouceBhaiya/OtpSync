@@ -91,9 +91,11 @@ class OtpViewModel(
                     _uiState.value = OtpUiState.Success(latest)
                 } else if (!settingsManager.isSyncEnabled()) {
                     _uiState.value = OtpUiState.Error("Notification Engine is currently paused.")
-                } else if (_uiState.value is OtpUiState.Loading || _uiState.value is OtpUiState.Error) {
-                    _uiState.value = OtpUiState.Empty
+                } else if (_uiState.value is OtpUiState.Loading || _uiState.value is OtpUiState.Error || _uiState.value is OtpUiState.SetupRequired) {
+                    _uiState.value = if (settingsManager.isConfigured()) OtpUiState.Empty else OtpUiState.SetupRequired
                 }
+            } catch (e: Exception) {
+                _uiState.value = OtpUiState.Error(e.message ?: "Failed to load OTPs")
             } finally {
                 _isSyncing.value = false
             }

@@ -534,8 +534,15 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.height(18.dp))
                         
                         // 24-Hour Timer Rule: If last OTP is older than 24h, reset to clean ready state
+                        var homeNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+                        LaunchedEffect(Unit) {
+                            while (true) {
+                                delay(15_000L)
+                                homeNowMs = System.currentTimeMillis()
+                            }
+                        }
                         val (titleText, subText) = if (allOtps.isNotEmpty()) {
-                            val diff = System.currentTimeMillis() - allOtps.first().receivedAt
+                            val diff = (homeNowMs - allOtps.first().receivedAt).coerceAtLeast(0L)
                             val seconds = diff / 1000
                             val minutes = seconds / 60
                             val hours = minutes / 60
@@ -823,9 +830,6 @@ fun OtpListItemFeed(otp: OtpEntity, context: Context, currentLang: com.opensourc
                 TextButton(
                     onClick = {
                         com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(context, "OTP", otp.code)
-                        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
-                            com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "OTP Copied", android.widget.Toast.LENGTH_SHORT)
-                        }
                         haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                     },
                     modifier = Modifier

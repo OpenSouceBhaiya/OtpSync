@@ -7,6 +7,39 @@ let tokenRefreshInterval = null;
 let otpReconnectTimer = null;
 let deviceReconnectTimer = null;
 let suppressUnloadInactive = false;
+let latestDeviceState = null;
+let lastSseActivityMs = 0;
+
+function applySseMutation(baseObj, pathStr, data) {
+    const cleanPath = (pathStr || '/').replace(/^\/+/, '');
+    if (!cleanPath) {
+        if (data === null) return null;
+        if (typeof data === 'object') return { ...data };
+        return baseObj;
+    }
+    const next = (baseObj && typeof baseObj === 'object') ? { ...baseObj } : {};
+    const parts = cleanPath.split('/');
+    if (parts.length === 1) {
+        if (data === null) delete next[parts[0]];
+        else next[parts[0]] = data;
+    } else {
+        let cur = next;
+        for (let i = 0; i < parts.length - 1; i++) {
+            const k = parts[i];
+            if (!cur[k] || typeof cur[k] !== 'object') cur[k] = {};
+            else cur[k] = { ...cur[k] };
+            cur = cur[k];
+        }
+        const leaf = parts[parts.length - 1];
+        if (data === null) delete cur[leaf];
+        else cur[leaf] = data;
+    }
+    return next;
+}
+
+let pulseFn = null;
+let setupOtpFn = null;
+let setupDeviceFn = null;
 
 function startHeartbeatLoop(uuid) {
     if (!uuid) return;
@@ -14,23 +47,30 @@ function startHeartbeatLoop(uuid) {
     suppressUnloadInactive = false;
     if (heartbeatInterval) clearInterval(heartbeatInterval);
 
-    const pulse = async () => {
+    const pulse = async (markActive = false) => {
+        if (currentUuid !== uuid) return;
         try {
             const session = await OtpSyncAuth.getFirebaseAuthSession().catch(() => null);
             if (session && session.idToken) currentIdToken = session.idToken;
+            const bodyObj = {
+                lastSeen: { ".sv": "timestamp" },
+                status: "active"
+            };
+            if (markActive) {
+                bodyObj.lastActive = { ".sv": "timestamp" };
+            }
             await OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, {
                 method: 'PATCH',
+                timeoutMs: 4000,
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    lastSeen: { ".sv": "timestamp" },
-                    status: "active"
-                })
+                body: JSON.stringify(bodyObj)
             });
         } catch (_) {}
     };
 
-    pulse(); // Immediate first pulse
-    heartbeatInterval = setInterval(pulse, 5000); // Fast 5s server-timestamped heartbeat pulse
+    pulseFn = pulse;
+    pulse(true); // Immediate initial pulse with lastActive
+    heartbeatInterval = setInterval(() => pulse(false), 3000); // Fast 3s presence pulse so Android offline TTL stays ~10s
 }
 
 // Notify Firebase cleanly via fetch keepalive PATCH (unlike sendBeacon which forces POST and corrupts keys!)
@@ -66,8 +106,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (message.type === 'ping-sse') {
-        const isAlive = Boolean(otpSse && otpSse.readyState !== EventSource.CLOSED && deviceSse && deviceSse.readyState !== EventSource.CLOSED);
-        sendResponse({ alive: isAlive });
+        const otpAlive = Boolean(otpSse && otpSse.readyState === EventSource.OPEN);
+        const deviceAlive = Boolean(deviceSse && deviceSse.readyState === EventSource.OPEN);
+        const freshKeepAlive = lastSseActivityMs > 0 && (Date.now() - lastSseActivityMs) < 48000;
+        sendResponse({ alive: otpAlive && deviceAlive && freshKeepAlive });
         return true;
     }
 
@@ -77,7 +119,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             sendResponse({ success: false });
             return true;
         }
+
+        // Reuse existing healthy SSE connections for same UUID to avoid dropping events on SW wakeup
+        const alreadyHealthy = currentUuid === uuid &&
+            otpSse && otpSse.readyState === EventSource.OPEN &&
+            deviceSse && deviceSse.readyState === EventSource.OPEN &&
+            (lastSseActivityMs === 0 || (Date.now() - lastSseActivityMs) < 45000);
+        if (alreadyHealthy && !message.forceReconnect) {
+            if (latestDeviceState) {
+                notifyBg('sse_device', { statusData: latestDeviceState });
+            }
+            sendResponse({ success: true, reused: true });
+            return true;
+        }
+
         currentUuid = uuid;
+        latestDeviceState = null;
         if (otpReconnectTimer) { clearTimeout(otpReconnectTimer); otpReconnectTimer = null; }
         if (deviceReconnectTimer) { clearTimeout(deviceReconnectTimer); deviceReconnectTimer = null; }
 
@@ -94,24 +151,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             const session = await OtpSyncAuth.getFirebaseAuthSession(forceAuthRefresh).catch(() => null);
             if (!session || !session.idToken || currentUuid !== uuid) {
                 if (!otpReconnectTimer && currentUuid === uuid) {
-                    otpReconnectTimer = setTimeout(() => setupOtp(true), 5000);
+                    otpReconnectTimer = setTimeout(() => setupOtp(false), 3000);
                 }
                 return;
             }
             currentIdToken = session.idToken;
             otpSse = new EventSource(OtpSyncAuth.buildAuthedUrl(otpBaseUrl, session.idToken));
-            let otpSseReady = false;
+            lastSseActivityMs = Date.now();
+            const touchSse = () => { lastSseActivityMs = Date.now(); };
+            otpSse.onopen = touchSse;
+            otpSse.addEventListener('keep-alive', touchSse);
             otpSse.addEventListener('put', (e) => {
-                if (!otpSseReady) {
-                    otpSseReady = true;
-                    try {
-                        const parsed = JSON.parse(e.data);
-                        if (parsed && parsed.data && parsed.data.iv && parsed.data.data) {
-                            notifyBg('sse_otp');
-                        }
-                    } catch (_) {}
-                    return;
-                }
+                touchSse();
                 try {
                     const parsed = JSON.parse(e.data);
                     if (parsed && parsed.data && parsed.data.iv && parsed.data.data) {
@@ -120,6 +171,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 } catch (_) {}
             });
             otpSse.addEventListener('patch', (e) => {
+                touchSse();
                 try {
                     const parsed = JSON.parse(e.data);
                     if (parsed && parsed.data && (parsed.data.iv || parsed.data.data)) {
@@ -137,7 +189,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     try { otpSse.close(); } catch(_) {}
                     otpSse = null;
                     if (!otpReconnectTimer) {
-                        otpReconnectTimer = setTimeout(() => setupOtp(true), 2500);
+                        otpReconnectTimer = setTimeout(() => setupOtp(false), 2000);
                     }
                 }
             };
@@ -153,22 +205,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             const session = await OtpSyncAuth.getFirebaseAuthSession(forceAuthRefresh).catch(() => null);
             if (!session || !session.idToken || currentUuid !== uuid) {
                 if (!deviceReconnectTimer && currentUuid === uuid) {
-                    deviceReconnectTimer = setTimeout(() => setupDevice(true), 5000);
+                    deviceReconnectTimer = setTimeout(() => setupDevice(false), 3000);
                 }
                 return;
             }
             currentIdToken = session.idToken;
             deviceSse = new EventSource(OtpSyncAuth.buildAuthedUrl(deviceBaseUrl, session.idToken));
-            let deviceSseReady = false;
-            const handleDeviceSseEvent = (rawData) => {
+            lastSseActivityMs = Date.now();
+            const touchDeviceSse = () => { lastSseActivityMs = Date.now(); };
+            deviceSse.onopen = touchDeviceSse;
+            deviceSse.addEventListener('keep-alive', touchDeviceSse);
+
+            const handleDeviceSseEvent = (eventType, rawData, isInitialPut = false) => {
+                touchDeviceSse();
                 if (!rawData) return;
-                let shouldNotifyBg = false;
+                let shouldNotifyBg = isInitialPut;
                 try {
                     const parsed = JSON.parse(rawData);
+                    const path = parsed && parsed.path ? parsed.path : '/';
                     const payload = parsed ? parsed.data : undefined;
-                    if (parsed && (parsed.livePeep || (payload && payload.livePeep))) {
+
+                    if ((path === '/livePeep' && payload != null) ||
+                        (path === '/' && payload && typeof payload === 'object' && payload.livePeep) ||
+                        (parsed && parsed.livePeep)) {
                         OtpSyncAuth.authFetch(deviceBaseUrl, {
                             method: 'PATCH',
+                            timeoutMs: 4000,
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
                                 livePong: { ".sv": "timestamp" },
@@ -177,29 +239,42 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                             })
                         }).catch(() => {});
                     }
-                    const path = parsed && parsed.path ? parsed.path : '/';
-                    if (payload === null || path === '/syncEnabled' || path === '/language' || path === '/accountName' || path === '/app_error' || path === '/dateLinked') {
+
+                    if (eventType === 'put') {
+                        latestDeviceState = applySseMutation(latestDeviceState, path, payload);
+                    } else if (eventType === 'patch' && payload && typeof payload === 'object') {
+                        if (path === '/') {
+                            latestDeviceState = { ...(latestDeviceState || {}), ...payload };
+                        } else {
+                            latestDeviceState = applySseMutation(latestDeviceState, path, payload);
+                        }
+                    }
+
+                    if (payload === null && path === '/') {
                         shouldNotifyBg = true;
-                    } else if (path === '/status') {
-                        shouldNotifyBg = payload !== 'active';
+                    } else if (path === '/syncEnabled' || path === '/status' || path === '/language' || path === '/accountName' || path === '/app_error' || path === '/dateLinked') {
+                        shouldNotifyBg = true;
                     } else if (path === '/' && payload && typeof payload === 'object') {
-                        const importantKeys = ['syncEnabled', 'language', 'accountName', 'app_error', 'dateLinked'];
-                        if (importantKeys.some(k => k in payload) || ('status' in payload && payload.status !== 'active')) {
+                        const importantKeys = ['syncEnabled', 'status', 'language', 'accountName', 'app_error', 'dateLinked'];
+                        if (importantKeys.some(k => k in payload)) {
                             shouldNotifyBg = true;
                         }
                     }
                 } catch (_) {}
+
                 if (shouldNotifyBg) {
-                    notifyBg('sse_device');
+                    notifyBg('sse_device', { statusData: latestDeviceState });
                 }
             };
 
+            let deviceSseReady = false;
             deviceSse.addEventListener('put', (e) => {
-                if (!deviceSseReady) { deviceSseReady = true; return; }
-                handleDeviceSseEvent(e.data);
+                const isFirst = !deviceSseReady;
+                deviceSseReady = true;
+                handleDeviceSseEvent('put', e.data, isFirst);
             });
             deviceSse.addEventListener('patch', (e) => {
-                handleDeviceSseEvent(e.data);
+                handleDeviceSseEvent('patch', e.data, false);
             });
             deviceSse.addEventListener('auth_revoked', () => {
                 try { deviceSse.close(); } catch (_) {}
@@ -211,12 +286,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     try { deviceSse.close(); } catch(_) {}
                     deviceSse = null;
                     if (!deviceReconnectTimer) {
-                        deviceReconnectTimer = setTimeout(() => setupDevice(true), 2500);
+                        deviceReconnectTimer = setTimeout(() => setupDevice(false), 2000);
                     }
                 }
             };
         }
 
+        setupOtpFn = setupOtp;
+        setupDeviceFn = setupDevice;
         setupOtp(false);
         setupDevice(false);
         startHeartbeatLoop(uuid);
@@ -313,13 +390,16 @@ function playIphoneTing() {
     } catch (_) {}
 }
 
-function notifyBg(action) {
-    chrome.runtime.sendMessage({ target: 'background', action: action }).catch(() => {});
+function notifyBg(action, extra = {}) {
+    chrome.runtime.sendMessage({ target: 'background', action, ...extra }).catch(() => {});
 }
 
 window.addEventListener('online', () => {
-    chrome.runtime.sendMessage({ action: 'force_icon', state: 'active' }).catch(() => {});
+    if (pulseFn) pulseFn(true);
+    if (setupOtpFn) setupOtpFn(false);
+    if (setupDeviceFn) setupDeviceFn(false);
+    notifyBg('online_check');
 });
 window.addEventListener('offline', () => {
-    chrome.runtime.sendMessage({ action: 'force_icon', state: 'warning' }).catch(() => {});
+    notifyBg('offline_detected');
 });

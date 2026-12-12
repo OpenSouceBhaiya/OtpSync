@@ -110,21 +110,9 @@ function playNotificationChime() {
         }
         if (!IS_TOP_FRAME) return;
         if (request.action === "show_toast_and_copy") {
-            // Write OTP to clipboard immediately
+            // Write OTP to clipboard when async clipboard API is available (offscreen already copies centrally; avoid focus stealing via execCommand)
             if (navigator.clipboard && navigator.clipboard.writeText) {
                 navigator.clipboard.writeText(request.otp).catch(() => {});
-            } else {
-                try {
-                    const textArea = document.createElement("textarea");
-                    textArea.value = request.otp;
-                    textArea.style.position = "fixed";
-                    textArea.style.opacity = "0";
-                    document.body.appendChild(textArea);
-                    textArea.focus();
-                    textArea.select();
-                    document.execCommand('copy');
-                    document.body.removeChild(textArea);
-                } catch (e) { }
             }
             
             // Audio chime is played centrally via offscreen.js to avoid staggered double chimes
@@ -255,6 +243,20 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
         suppressStorageDismissUntil = Date.now() + 2500;
         if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(otp).catch(() => {});
+        } else {
+            try {
+                const prevFocus = document.activeElement;
+                const textArea = document.createElement("textarea");
+                textArea.value = otp;
+                textArea.style.position = "fixed";
+                textArea.style.opacity = "0";
+                document.body.appendChild(textArea);
+                textArea.focus();
+                textArea.select();
+                document.execCommand('copy');
+                document.body.removeChild(textArea);
+                if (prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
+            } catch (_) {}
         }
         const titleEl = toast.querySelector('.mailsync-toast-title');
         if (titleEl) titleEl.textContent = '✓ Copied to Clipboard!';
@@ -736,8 +738,8 @@ function snapThanos(element) {
                 return;
             }
             if (isAuthStepButton(node)) {
-                const parentForm = node.closest('form') || node.closest('[role="dialog"]') || document;
-                if (isAuthOrLoginPage() || formContainsAuthInput(parentForm)) {
+                const parentForm = node.closest('form') || node.closest('[role="dialog"]');
+                if (isAuthOrLoginPage() || (parentForm && formContainsAuthInput(parentForm))) {
                     sendOtpIntent('auth_step_button_click', true);
                     return;
                 }

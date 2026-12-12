@@ -57,7 +57,11 @@ abstract class AppDatabase : RoomDatabase() {
                         )
                     }
                 } catch (_: Exception) {
-                    appContext.getSharedPreferences("db_secure_prefs_fallback", Context.MODE_PRIVATE)
+                    val fallbackPrefs = appContext.getSharedPreferences("db_secure_prefs_fallback", Context.MODE_PRIVATE)
+                    if (!fallbackPrefs.contains("db_passphrase")) {
+                        appContext.deleteDatabase("otp_syncer_database")
+                    }
+                    fallbackPrefs
                 }
 
                 var dbPassphrase = prefs.getString("db_passphrase", null)

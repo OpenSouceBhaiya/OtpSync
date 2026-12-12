@@ -254,7 +254,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         logDebug('Browser came back online → hiding overlay');
         window.isFetchOffline = false;
         if (typeof window.updateNetworkStatus === 'function') window.updateNetworkStatus();
-        chrome.runtime.sendMessage({ action: "force_icon", state: "active" }).catch(() => {});
+        chrome.runtime.sendMessage({ action: "online_check" }).catch(() => {});
     });
 
     // Clear stale errors (only keep last 10 minutes)
@@ -485,16 +485,32 @@ document.addEventListener('DOMContentLoaded', async () => {
     async function checkDeviceStatus(uuid) {
         if (!window.statusLoopActive) return; // stopped
         try {
-            const res = await OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, { cache: 'no-store' });
+            const res = await OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, { cache: 'no-store', timeoutMs: 5000 });
             if (res.status === 401 || res.status === 403) {
                 stopStatusLoop();
+                const { appLanguage, fbAuth } = await chrome.storage.local.get(['appLanguage', 'fbAuth']).catch(() => ({}));
+                await chrome.storage.local.clear().catch(() => {});
+                await chrome.storage.local.set({
+                    terminated: true,
+                    linked: false,
+                    ...(appLanguage ? { appLanguage } : {}),
+                    ...(fbAuth ? { fbAuth } : {})
+                }).catch(() => {});
                 showTerminatedView();
                 return;
             }
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
-            if (!data || !data.dateLinked) {
+            if (!data || !data.dateLinked || data.status === 'terminated') {
                 stopStatusLoop();
+                const { appLanguage, fbAuth } = await chrome.storage.local.get(['appLanguage', 'fbAuth']).catch(() => ({}));
+                await chrome.storage.local.clear().catch(() => {});
+                await chrome.storage.local.set({
+                    terminated: true,
+                    linked: false,
+                    ...(appLanguage ? { appLanguage } : {}),
+                    ...(fbAuth ? { fbAuth } : {})
+                }).catch(() => {});
                 showTerminatedView();
                 return;
             }
@@ -513,7 +529,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // Suppress the console warning to keep the console clean as requested by the user
         }
         if (window.statusLoopActive) {
-            setTimeout(() => checkDeviceStatus(uuid), 2500);
+            setTimeout(() => checkDeviceStatus(uuid), 2000);
         }
     }
 
@@ -522,6 +538,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             await chrome.storage.local.set({ userName: data.accountName.trim() });
         }
         
+        // Immediately mirror exact status to background service worker so toolbar icon matches popup with 0 delay
+        chrome.runtime.sendMessage({ action: "sync_status_from_popup", statusData: data }).catch(() => {});
+
         const storageData = await chrome.storage.local.get(['userName']);
         const nameToShow = (data.accountName && data.accountName.trim() !== '') ? data.accountName.trim() : (storageData.userName || null);
 
@@ -739,13 +758,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         window.timerInterval = setInterval(async () => {
             let timeLeft = updateTimerUI();
             if (timeLeft <= 0) {
-                // Before generating a new QR, check if phone already linked with current uuid
-                // This handles the race condition where phone scans in the last second of a QR
+                // Prevent overwriting uuid/aesKey if phone just scanned in the final second or poll is in flight
                 const currentData = await chrome.storage.local.get(['linked']);
-                if (currentData.linked) {
-                    clearInterval(window.timerInterval);
-                    return; // Already linked — don't overwrite with a new QR
+                if (currentData.linked || isPollInFlight) {
+                    if (currentData.linked) clearInterval(window.timerInterval);
+                    return;
                 }
+                try {
+                    const lastCheck = await OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, { cache: 'no-store', timeoutMs: 3000 });
+                    if (lastCheck.ok) {
+                        const checked = await lastCheck.json();
+                        if (checked && checked.dateLinked) return;
+                    }
+                } catch (_) {}
                 uuid = generateUUID();
                 aesKey = generateAESKey();
                 qrExpiresAt = Date.now() + (180 * 1000); // 3 minutes
@@ -801,6 +826,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // ─── Network Status Listener ────────────────────────────────────────────────
+    let overlayHideTimer = null;
     window.updateNetworkStatus = function() {
         try {
             const fsOverlay = document.getElementById('fullscreen-overlay');
@@ -812,22 +838,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             const statusText = document.getElementById('statusText');
             const logoContainer = document.querySelector('.logo-container');
 
-            // ── Phone offline: update status dot only, NEVER block the whole screen ──
-            if (window.currentDeviceStatus === 'offline') {
-                if (statusIndicator) statusIndicator.className = 'status-dot-container warning';
-                if (statusText) statusText.textContent = 'App Offline';
-                if (logoContainer) {
-                    logoContainer.classList.remove('status-active', 'status-error');
-                    logoContainer.classList.add('status-warning');
-                }
-                // Do NOT show the full-screen overlay for phone offline.
-                // The PC still has internet; only the phone's sync channel is down.
-
-                return;
-            }
-
-            // ── PC offline (browser fired 'offline' event): block the screen ──
+            // ── PC offline (browser fired 'offline' event or consecutive fetch failures): ALWAYS block screen first ──
             if (window.isFetchOffline) {
+                if (overlayHideTimer) { clearTimeout(overlayHideTimer); overlayHideTimer = null; }
                 logDebug('Connection Lost overlay shown → browser confirmed PC offline');
                 if (fsOverlay) {
                     fsOverlay.style.opacity = '1';
@@ -857,41 +870,55 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (statusIndicator) statusIndicator.className = 'status-dot-container warning';
                 if (statusText) statusText.textContent = 'Connection Lost';
                 if (logoContainer) {
-                    logoContainer.classList.remove('status-active');
+                    logoContainer.classList.remove('status-active', 'status-error');
                     logoContainer.classList.add('status-warning');
                 }
                 if (document.body) document.body.classList.add('is-offline');
-            } else {
-                // ── All good: hide overlay if it was showing ──
-                if (fsOverlay && !fsOverlay.classList.contains('hidden')) {
-                    if (iconContainer) {
-                        iconContainer.style.background = 'rgba(16, 185, 129, 0.1)';
-                        iconContainer.style.borderColor = '#10B981';
-                        iconContainer.style.boxShadow = '0 0 24px rgba(16, 185, 129, 0.3)';
-                        iconContainer.classList.remove('offline-pulse');
-                        void iconContainer.offsetWidth;
-                        iconContainer.classList.add('connection-restored-bounce');
-                    }
-                    if (svg) {
-                        svg.setAttribute('stroke', '#10B981');
-                        svg.innerHTML = `
-                            <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
-                            <path d="M1.42 9a16 16 0 0 1 21.16 0"></path>
-                            <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
-                            <line x1="12" y1="20" x2="12.01" y2="20"></line>
-                        `;
-                    }
-                    if (title) { title.textContent = 'Connection Restored'; title.style.color = '#10B981'; }
-                    if (desc) { desc.textContent = 'Syncing is back online.'; }
-                    setTimeout(() => {
-                        fsOverlay.style.opacity = '0';
-                        setTimeout(() => {
-                            fsOverlay.style.visibility = 'hidden';
-                            fsOverlay.classList.add('hidden');
-                        }, 500);
-                    }, 1500);
+                return;
+            }
+
+            // ── Hide PC-offline overlay cleanly once PC internet is restored ──
+            if (fsOverlay && !fsOverlay.classList.contains('hidden')) {
+                if (overlayHideTimer) clearTimeout(overlayHideTimer);
+                if (iconContainer) {
+                    iconContainer.style.background = 'rgba(16, 185, 129, 0.1)';
+                    iconContainer.style.borderColor = '#10B981';
+                    iconContainer.style.boxShadow = '0 0 24px rgba(16, 185, 129, 0.3)';
+                    iconContainer.classList.remove('offline-pulse');
+                    void iconContainer.offsetWidth;
+                    iconContainer.classList.add('connection-restored-bounce');
                 }
-                if (document.body) document.body.classList.remove('is-offline');
+                if (svg) {
+                    svg.setAttribute('stroke', '#10B981');
+                    svg.innerHTML = `
+                        <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
+                        <path d="M1.42 9a16 16 0 0 1 21.16 0"></path>
+                        <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
+                        <line x1="12" y1="20" x2="12.01" y2="20"></line>
+                    `;
+                }
+                if (title) { title.textContent = 'Connection Restored'; title.style.color = '#10B981'; }
+                if (desc) { desc.textContent = 'Syncing is back online.'; }
+                overlayHideTimer = setTimeout(() => {
+                    if (window.isFetchOffline) return;
+                    fsOverlay.style.opacity = '0';
+                    overlayHideTimer = setTimeout(() => {
+                        if (window.isFetchOffline) return;
+                        fsOverlay.style.visibility = 'hidden';
+                        fsOverlay.classList.add('hidden');
+                    }, 500);
+                }, 1500);
+            }
+            if (document.body) document.body.classList.remove('is-offline');
+
+            // ── Phone offline: update status dot only, NEVER block the whole screen ──
+            if (window.currentDeviceStatus === 'offline') {
+                if (statusIndicator) statusIndicator.className = 'status-dot-container warning';
+                if (statusText) statusText.textContent = 'App Offline';
+                if (logoContainer) {
+                    logoContainer.classList.remove('status-active', 'status-error');
+                    logoContainer.classList.add('status-warning');
+                }
             }
         } catch (e) { console.warn('updateNetworkStatus error', e); }
     };

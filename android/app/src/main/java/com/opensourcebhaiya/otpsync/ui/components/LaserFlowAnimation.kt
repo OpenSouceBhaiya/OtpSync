@@ -49,7 +49,7 @@ val LASER_AGSL = """
         // Beam flare at center
         float flare = 0.05 / (dot(uv, uv) + 0.01);
         
-        float finalLuma = intensity + fog * (intensity * 0.5) + flare * 0.5;
+        float finalLuma = clamp(intensity + fog * (intensity * 0.5) + flare * 0.5, 0.0, 1.0);
         
         return half4(uColor.r * finalLuma, uColor.g * finalLuma, uColor.b * finalLuma, 1.0);
     }
@@ -73,7 +73,17 @@ fun LaserFlowShader(
     modifier: Modifier = Modifier,
     color: Color
 ) {
-    val shader = remember { android.graphics.RuntimeShader(LASER_AGSL) }
+    val shader = remember {
+        try {
+            android.graphics.RuntimeShader(LASER_AGSL)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+    if (shader == null) {
+        LaserFlowFallback(modifier, color)
+        return
+    }
     var width by remember { mutableStateOf(0f) }
     var height by remember { mutableStateOf(0f) }
     

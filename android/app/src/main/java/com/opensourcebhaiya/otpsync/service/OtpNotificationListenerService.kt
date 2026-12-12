@@ -64,9 +64,10 @@ class OtpNotificationListenerService : NotificationListenerService() {
                             val uuids = settingsManager.getLinkedDevicesMetadata().map { it.id }
                             if (uuids.isNotEmpty()) {
                                 val enabled = settingsManager.isSyncEnabled()
-                                val status = if (enabled) "active" else "paused"
                                 scope.launch {
-                                    com.opensourcebhaiya.otpsync.data.FirebaseManager().updateSyncState(uuids, enabled, status)
+                                    val fm = (applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
+                                        ?: com.opensourcebhaiya.otpsync.data.FirebaseManager()
+                                    fm.updateSyncState(uuids, enabled)
                                 }
                             }
                         }
@@ -288,7 +289,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
 
         val isTruecaller = lowerPkg.contains("truecaller")
         val isSmsApp = !isTruecaller && !lowerPkg.contains("securesms") && (lowerPkg.contains("messaging") || lowerPkg.contains("mms") ||
-            lowerPkg.contains("sms") || lowerPkg.contains("telephony") || lowerPkg.contains("message"))
+            lowerPkg.contains("sms") || lowerPkg.contains("telephony"))
 
         // Snapshot immutable strings and offload extraction/DB/network off the Main Thread immediately
         // so NotificationListenerService never stalls SystemUI or hits ANR.
@@ -466,7 +467,16 @@ class OtpNotificationListenerService : NotificationListenerService() {
                 while (c.moveToNext() && checkedRows < 8) {
                     checkedRows++
                     val msgId = if (idIdx >= 0) c.getLong(idIdx) else -1L
-                    if (msgId >= 0L && processedSmsIds.contains(msgId)) continue
+                    if (msgId >= 0L) {
+                        val alreadyProcessed = synchronized(processedSmsIds) {
+                            if (processedSmsIds.contains(msgId)) true
+                            else {
+                                processedSmsIds.add(msgId)
+                                false
+                            }
+                        }
+                        if (alreadyProcessed) continue
+                    }
 
                     val address = (if (addrIdx >= 0) c.getString(addrIdx) else null) ?: ""
                     val body = (if (bodyIdx >= 0) c.getString(bodyIdx) else null) ?: ""
@@ -474,7 +484,6 @@ class OtpNotificationListenerService : NotificationListenerService() {
 
                     if (kotlin.math.abs(currentT - date) < windowMs) {
                         val fallbackOtp = OtpExtractor.extractOtp(this@OtpNotificationListenerService, address, body, null, date)
-                        if (msgId >= 0L) processedSmsIds.add(msgId)
                         if (fallbackOtp != null) {
                             com.opensourcebhaiya.otpsync.utils.FileLogger.log(
                                 this@OtpNotificationListenerService,

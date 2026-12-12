@@ -48,6 +48,7 @@ import com.opensourcebhaiya.otpsync.ui.theme.*
 import com.opensourcebhaiya.otpsync.utils.FileLogger
 import com.opensourcebhaiya.otpsync.utils.ToastManager
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,14 +69,16 @@ fun DiagnosticsScreen(
     var testResultExtraction by remember { mutableStateOf<ExtractionResult?>(null) }
     var testResultHasRun by remember { mutableStateOf(false) }
 
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+
     // System Permissions State
     var isNotificationAccessGranted by remember { mutableStateOf(false) }
     var isReadSmsGranted by remember { mutableStateOf(false) }
     var isReceiveSmsGranted by remember { mutableStateOf(false) }
     var isBatteryOptIgnored by remember { mutableStateOf(false) }
     var canDrawOverlays by remember { mutableStateOf(false) }
-    val settingsManager = remember { SettingsManager(context) }
-    val isSyncEnabled = settingsManager.isSyncEnabled()
+    val isSyncEnabled by viewModel.isSyncEnabled.collectAsState()
 
     fun refreshSystemStatus() {
         val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
@@ -88,6 +91,16 @@ fun DiagnosticsScreen(
         isBatteryOptIgnored = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
 
         canDrawOverlays = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(context) else true
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                refreshSystemStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) {
@@ -141,12 +154,17 @@ fun DiagnosticsScreen(
             ToastManager.show(context, "Please paste or type text to test", android.widget.Toast.LENGTH_SHORT)
             return
         }
+        val inputSnapshot = testInputText
         val startTime = System.currentTimeMillis()
-        FileLogger.log(context, "[MANUAL_TEST] Triggered extraction test (length=${testInputText.length})")
-        val res = OtpExtractor.extractOtp(context, "MANUAL-TEST", testInputText, null, startTime)
-        testResultExtraction = res
-        testResultHasRun = true
-        rawLogs = FileLogger.getAllLogs(context)
+        scope.launch {
+            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                FileLogger.log(context, "[MANUAL_TEST] Triggered extraction test (length=${inputSnapshot.length})")
+                OtpExtractor.extractOtp(context, "MANUAL-TEST", inputSnapshot, null, startTime)
+            }
+            testResultExtraction = res
+            testResultHasRun = true
+            rawLogs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { FileLogger.getAllLogs(context) }
+        }
     }
 
     Scaffold(
@@ -176,7 +194,11 @@ fun DiagnosticsScreen(
                     IconButton(onClick = { copyLogsToClipboard() }) {
                         Icon(Icons.Default.ContentCopy, contentDescription = "Copy Report", tint = PurpleAccent)
                     }
-                    IconButton(onClick = { FileLogger.exportLog(context) }) {
+                    IconButton(onClick = {
+                        scope.launch {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { FileLogger.exportLog(context) }
+                        }
+                    }) {
                         Icon(Icons.Default.Share, contentDescription = "Export Log File", tint = PurpleAccent)
                     }
                 },
@@ -276,7 +298,7 @@ fun DiagnosticsScreen(
                     statusText = if (isSyncEnabled) "ACTIVE" else "PAUSED",
                     isGood = isSyncEnabled,
                     onClick = {
-                        settingsManager.setSyncEnabled(!isSyncEnabled)
+                        viewModel.setSyncEnabled(!isSyncEnabled)
                         refreshSystemStatus()
                     }
                 )
@@ -801,7 +823,11 @@ fun DiagnosticsScreen(
                 }
 
                 Button(
-                    onClick = { FileLogger.exportLog(context) },
+                    onClick = {
+                        scope.launch {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { FileLogger.exportLog(context) }
+                        }
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = PurpleAccent),
                     modifier = Modifier
                         .weight(1f)
@@ -818,9 +844,13 @@ fun DiagnosticsScreen(
 
             OutlinedButton(
                 onClick = {
-                    FileLogger.clearLog(context)
-                    rawLogs = FileLogger.getAllLogs(context)
-                    ToastManager.show(context, "Log history cleared", android.widget.Toast.LENGTH_SHORT)
+                    scope.launch {
+                        rawLogs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            FileLogger.clearLog(context)
+                            FileLogger.getAllLogs(context)
+                        }
+                        ToastManager.show(context, "Log history cleared", android.widget.Toast.LENGTH_SHORT)
+                    }
                 },
                 modifier = Modifier
                     .fillMaxWidth()

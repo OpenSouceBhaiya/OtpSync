@@ -63,8 +63,19 @@ class OtpCacheTest {
         val first = OtpCache.recordSmsArrival("334455", "Flipkart")
         assertEquals(OtpArrivalStatus.NEW, first)
 
-        // Gmail notification arriving for same OTP
+        // Gmail notification arriving for same OTP within 20s simultaneous window
         val second = OtpCache.checkNotificationArrival("334455", "Flipkart", "com.google.android.gm", "Gmail (test@gmail.com)")
         assertEquals(OtpArrivalStatus.SIMULTANEOUS_BURST, second)
+    }
+
+    @Test
+    fun testCrossChannelResendAfterBurstWindowIsResent() {
+        val t0 = 1_700_000_000_000L
+        val first = OtpCache.recordSmsArrival("556677", "Flipkart", t0)
+        assertEquals(OtpArrivalStatus.NEW, first)
+
+        // Gmail notification arriving 60 seconds later for a user-requested resend must NOT be suppressed
+        val second = OtpCache.checkNotificationArrival("556677", "Flipkart", "com.google.android.gm", "Gmail (test@gmail.com)", t0 + 60_000L)
+        assertEquals(OtpArrivalStatus.RESENT_SAME_CODE, second)
     }
 }
