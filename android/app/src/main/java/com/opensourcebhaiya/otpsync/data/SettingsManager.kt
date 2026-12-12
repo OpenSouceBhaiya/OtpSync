@@ -273,6 +273,7 @@ class SettingsManager(context: Context) {
             .putLong("device_last_active_$uuid", now)
             .putBoolean("device_is_idle_$uuid", false)
             .putBoolean("device_sync_enabled_$uuid", true)
+            .putLong("device_online_since_$uuid", now)
             .putLong("device_added_at_$uuid", now)
             .apply()
     }
@@ -292,12 +293,17 @@ class SettingsManager(context: Context) {
             .remove("device_last_active_$uuid")
             .remove("device_is_idle_$uuid")
             .remove("device_sync_enabled_$uuid")
+            .remove("device_online_since_$uuid")
             .remove("device_added_at_$uuid")
             .apply()
     }
 
     fun updateLinkedDeviceStatus(uuid: String, status: String) {
-        sharedPreferences.edit().putString("device_status_$uuid", status).apply()
+        val editor = sharedPreferences.edit().putString("device_status_$uuid", status)
+        if (status == "inactive") {
+            editor.remove("device_online_since_$uuid")
+        }
+        editor.apply()
     }
 
     fun updateLinkedDevicePresence(
@@ -310,10 +316,19 @@ class SettingsManager(context: Context) {
         name: String? = null,
         lastOtpTime: String? = null
     ) {
+        val prevStatus = sharedPreferences.getString("device_status_$uuid", "inactive")
+        val prevOnlineSince = sharedPreferences.getLong("device_online_since_$uuid", 0L)
         val editor = sharedPreferences.edit()
             .putString("device_status_$uuid", status)
             .putBoolean("device_is_idle_$uuid", isIdle)
             .putBoolean("device_sync_enabled_$uuid", syncEnabled)
+        if (status == "active") {
+            if (prevStatus != "active" || prevOnlineSince <= 0L) {
+                editor.putLong("device_online_since_$uuid", System.currentTimeMillis())
+            }
+        } else if (status == "inactive" || status == "terminated") {
+            editor.remove("device_online_since_$uuid")
+        }
         if (lastSeenMs > 0L) editor.putLong("device_last_seen_$uuid", lastSeenMs)
         if (lastActiveMs > 0L) editor.putLong("device_last_active_$uuid", lastActiveMs)
         if (name != null) editor.putString("device_name_$uuid", name)
@@ -380,6 +395,7 @@ class SettingsManager(context: Context) {
             val lastActiveMs = sharedPreferences.getLong("device_last_active_$uuid", 0L)
             val isIdle = sharedPreferences.getBoolean("device_is_idle_$uuid", false)
             val syncEnabled = sharedPreferences.getBoolean("device_sync_enabled_$uuid", true)
+            val onlineSinceMs = sharedPreferences.getLong("device_online_since_$uuid", 0L)
             devices.add(
                 com.opensourcebhaiya.otpsync.ui.LinkedDevice(
                     id = uuid,
@@ -391,7 +407,8 @@ class SettingsManager(context: Context) {
                     lastSeenMs = lastSeenMs,
                     lastActiveMs = lastActiveMs,
                     isIdle = isIdle,
-                    syncEnabled = syncEnabled
+                    syncEnabled = syncEnabled,
+                    onlineSinceMs = onlineSinceMs
                 )
             )
         }

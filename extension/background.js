@@ -59,7 +59,7 @@ function handleDeviceTerminated(uuid) {
     chrome.runtime.sendMessage({ action: "device_terminated" }).catch(() => {});
 }
 
-function applyDeviceStatusSnapshot(uuid, statusData) {
+function applyDeviceStatusSnapshot(uuid, statusData, broadcastToPopup = true) {
     if (!statusData || !statusData.dateLinked || statusData.status === 'terminated') {
         handleDeviceTerminated(uuid);
         return false;
@@ -78,7 +78,9 @@ function applyDeviceStatusSnapshot(uuid, statusData) {
     if (statusData.accountName && statusData.accountName.trim() !== '') {
         chrome.storage.local.set({ userName: statusData.accountName.trim() });
     }
-    chrome.runtime.sendMessage({ action: "status_update", statusData }).catch(() => {});
+    if (broadcastToPopup) {
+        chrome.runtime.sendMessage({ action: "status_update", statusData }).catch(() => {});
+    }
 
     if (statusData.app_error) {
         reportGlobalError("Phone Error: " + statusData.app_error);
@@ -246,7 +248,7 @@ try {
 // Do NOT mark PC inactive on MV3 service-worker suspend (SW suspends every ~30s while Chrome is open!).
 // Browser/window close is handled by offscreen fetch(keepalive) + 20s lastSeen TTL on Android.
 
-chrome.alarms.create("keepAlive", { periodInMinutes: 1 });
+chrome.alarms.create("keepAlive", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(async (alarm) => {
     if (alarm.name !== "keepAlive") return;
     try {
@@ -346,7 +348,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     } else if (!isFromTab && message.action === "sync_status_from_popup" && message.statusData) {
         chrome.storage.local.get(['uuid', 'linked', 'terminated'], (d) => {
             if (d && d.linked && !d.terminated && d.uuid) {
-                applyDeviceStatusSnapshot(d.uuid, message.statusData);
+                applyDeviceStatusSnapshot(d.uuid, message.statusData, false);
             }
         });
     } else if (!isFromTab && message.action === "start_listening") {
@@ -538,9 +540,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     }
 });
 
-// ─── Toolbar Icon with Animated Dot ──────────────────────────────────────────
+// ─── Toolbar Icon with Steady Crisp Dot (Zero Flicker) ───────────────────────
 async function setToolbarIcon(state, forceRedraw = false) {
-    if (!forceRedraw && currentIconState === state && (state === 'none' || iconAnimInterval)) return;
+    if (!forceRedraw && currentIconState === state) return;
     currentIconState = state;
     chrome.storage.local.set({ lastKnownIconState: state }).catch(() => {});
     const myGen = ++iconGeneration;
@@ -562,91 +564,59 @@ async function setToolbarIcon(state, forceRedraw = false) {
         const canvas = new OffscreenCanvas(size, size);
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
-        async function drawFrame(dotVisible) {
-            if (myGen !== iconGeneration) {
-                if (iconAnimInterval) {
-                    clearInterval(iconAnimInterval);
-                    iconAnimInterval = null;
-                }
-                return;
-            }
-            ctx.clearRect(0, 0, size, size);
-            ctx.drawImage(bitmap, 0, 0, size, size);
+        ctx.clearRect(0, 0, size, size);
+        ctx.drawImage(bitmap, 0, 0, size, size);
 
-            if (state === 'active') {
-                const dotR = 18;
-                const cx = size - dotR - 4;
-                const cy = dotR + 4;
+        if (state === 'active') {
+            const dotR = 18;
+            const cx = size - dotR - 4;
+            const cy = dotR + 4;
 
-                if (dotVisible) {
-                    ctx.beginPath();
-                    ctx.arc(cx, cy, dotR + 6, 0, 2 * Math.PI);
-                    ctx.fillStyle = 'rgba(16, 185, 129, 0.3)';
-                    ctx.fill();
-                }
+            ctx.beginPath();
+            ctx.arc(cx, cy, dotR + 6, 0, 2 * Math.PI);
+            ctx.fillStyle = 'rgba(16, 185, 129, 0.3)';
+            ctx.fill();
 
-                ctx.beginPath();
-                ctx.arc(cx, cy, dotR, 0, 2 * Math.PI);
-                ctx.fillStyle = '#10b981';
-                ctx.fill();
+            ctx.beginPath();
+            ctx.arc(cx, cy, dotR, 0, 2 * Math.PI);
+            ctx.fillStyle = '#10b981';
+            ctx.fill();
 
-                ctx.beginPath();
-                ctx.arc(cx, cy, dotR, 0, 2 * Math.PI);
-                ctx.strokeStyle = '#ffffff';
-                ctx.lineWidth = 3;
-                ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(cx, cy, dotR, 0, 2 * Math.PI);
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 3;
+            ctx.stroke();
 
-            } else if (state === 'error' || state === 'warning') {
-                const dotR = 18;
-                const cx = size - dotR - 4;
-                const cy = dotR + 4;
-                
-                // Exact palette match with popup.css (.failing #ef4444, .warning #f59e0b)
-                const rColor = state === 'error' ? '239, 68, 68' : '245, 158, 11';
-                const hexColor = state === 'error' ? '#ef4444' : '#f59e0b';
+        } else if (state === 'error' || state === 'warning') {
+            const dotR = 18;
+            const cx = size - dotR - 4;
+            const cy = dotR + 4;
+            
+            // Exact palette match with popup.css (.failing #ef4444, .warning #f59e0b)
+            const rColor = state === 'error' ? '239, 68, 68' : '245, 158, 11';
+            const hexColor = state === 'error' ? '#ef4444' : '#f59e0b';
 
-                if (dotVisible) {
-                    ctx.beginPath();
-                    ctx.arc(cx, cy, dotR + 6, 0, 2 * Math.PI);
-                    ctx.fillStyle = `rgba(${rColor}, 0.3)`;
-                    ctx.fill();
-                }
+            ctx.beginPath();
+            ctx.arc(cx, cy, dotR + 6, 0, 2 * Math.PI);
+            ctx.fillStyle = `rgba(${rColor}, 0.3)`;
+            ctx.fill();
 
-                ctx.beginPath();
-                ctx.arc(cx, cy, dotR, 0, 2 * Math.PI);
-                ctx.fillStyle = hexColor;
-                ctx.fill();
+            ctx.beginPath();
+            ctx.arc(cx, cy, dotR, 0, 2 * Math.PI);
+            ctx.fillStyle = hexColor;
+            ctx.fill();
 
-                ctx.beginPath();
-                ctx.arc(cx, cy, dotR, 0, 2 * Math.PI);
-                ctx.strokeStyle = '#ffffff';
-                ctx.lineWidth = 3;
-                ctx.stroke();
-            }
-
-            if (myGen !== iconGeneration) return;
-            const imageData = ctx.getImageData(0, 0, size, size);
-            await chrome.action.setIcon({ imageData: { 128: imageData } }).catch(() => {});
+            ctx.beginPath();
+            ctx.arc(cx, cy, dotR, 0, 2 * Math.PI);
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 3;
+            ctx.stroke();
         }
 
-        await drawFrame(true);
         if (myGen !== iconGeneration) return;
-
-        if (state === 'active' || state === 'error' || state === 'warning') {
-            let toggle = false;
-            iconAnimInterval = setInterval(async () => {
-                if (myGen !== iconGeneration) {
-                    if (iconAnimInterval) {
-                        clearInterval(iconAnimInterval);
-                        iconAnimInterval = null;
-                    }
-                    return;
-                }
-                toggle = !toggle;
-                await drawFrame(toggle);
-            }, 800);
-        }
-
+        const imageData = ctx.getImageData(0, 0, size, size);
+        await chrome.action.setIcon({ imageData: { 128: imageData } }).catch(() => {});
     } catch (e) {
         chrome.action.setBadgeText({ text: '' });
     }

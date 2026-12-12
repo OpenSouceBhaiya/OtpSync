@@ -61,7 +61,7 @@ function startHeartbeatLoop(uuid) {
             }
             await OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, {
                 method: 'PATCH',
-                timeoutMs: 4000,
+                timeoutMs: 8000,
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(bodyObj)
             });
@@ -70,7 +70,7 @@ function startHeartbeatLoop(uuid) {
 
     pulseFn = pulse;
     pulse(true); // Immediate initial pulse with lastActive
-    heartbeatInterval = setInterval(() => pulse(false), 3000); // Fast 3s presence pulse so Android offline TTL stays ~10s
+    heartbeatInterval = setInterval(() => pulse(false), 4000); // 4s server-timestamped heartbeat with 18s Android TTL
 }
 
 // Notify Firebase cleanly via fetch keepalive PATCH (unlike sendBeacon which forces POST and corrupts keys!)
@@ -240,6 +240,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                         }).catch(() => {});
                     }
 
+                    const prevState = latestDeviceState ? { ...latestDeviceState } : null;
                     if (eventType === 'put') {
                         latestDeviceState = applySseMutation(latestDeviceState, path, payload);
                     } else if (eventType === 'patch' && payload && typeof payload === 'object') {
@@ -250,15 +251,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                         }
                     }
 
-                    if (payload === null && path === '/') {
+                    const importantKeys = ['syncEnabled', 'status', 'language', 'accountName', 'app_error', 'dateLinked'];
+                    const importantChanged = !prevState || !latestDeviceState ||
+                        importantKeys.some(k => prevState[k] !== latestDeviceState[k]);
+
+                    if ((payload === null && path === '/') || importantChanged) {
                         shouldNotifyBg = true;
-                    } else if (path === '/syncEnabled' || path === '/status' || path === '/language' || path === '/accountName' || path === '/app_error' || path === '/dateLinked') {
+                    } else if (path === '/syncEnabled' || path === '/language' || path === '/accountName' || path === '/app_error' || path === '/dateLinked') {
                         shouldNotifyBg = true;
-                    } else if (path === '/' && payload && typeof payload === 'object') {
-                        const importantKeys = ['syncEnabled', 'status', 'language', 'accountName', 'app_error', 'dateLinked'];
-                        if (importantKeys.some(k => k in payload)) {
-                            shouldNotifyBg = true;
-                        }
+                    } else if (path === '/status') {
+                        shouldNotifyBg = !prevState || prevState.status !== latestDeviceState.status;
                     }
                 } catch (_) {}
 

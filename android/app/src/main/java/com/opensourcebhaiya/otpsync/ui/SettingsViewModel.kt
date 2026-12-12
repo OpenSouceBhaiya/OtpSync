@@ -97,6 +97,7 @@ class SettingsViewModel(
     private val failedLinkWrites = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val cachedLastSeenMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val cachedLastActiveMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastAdvanceRealtimeMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val cachedRemoteStatus = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private val otpPrefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sharedPreferences, key ->
@@ -124,20 +125,25 @@ class SettingsViewModel(
         checkForegroundServiceStatePublic()
         updateFirebaseAccountName()
 
-        // Fast 1.5s local deadline ticker: marks offline within ~10-11.5s of missed heartbeat even if socket was abruptly killed
+        // Local deadline ticker (every 2s): checks monotonic last-observed heartbeat advance so phone clock skew never causes false offline flickers
         viewModelScope.launch {
             while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) {
-                kotlinx.coroutines.delay(1500)
+                kotlinx.coroutines.delay(2000)
                 val currentDevices = settingsManager.getLinkedDevicesMetadata()
                 val nowTime = FirebaseManager.getServerNow()
+                val nowElapsed = android.os.SystemClock.elapsedRealtime()
                 var changed = false
                 for (dev in currentDevices) {
                     val uuid = dev.id
                     val lastSeen = cachedLastSeenMs[uuid] ?: dev.lastSeenMs
                     val remoteSt = cachedRemoteStatus[uuid] ?: dev.status
-                    val isAlive = lastSeen > 0L && com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(
+                    val advElapsed = lastAdvanceRealtimeMs[uuid]
+                    val freshByObservation = advElapsed != null && (nowElapsed - advElapsed) <= FirebaseManager.PC_ONLINE_THRESHOLD_MS
+                    val freshByServerClock = lastSeen > 0L && com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(
                         nowTime, lastSeen, FirebaseManager.PC_ONLINE_THRESHOLD_MS
-                    ) && remoteSt != "inactive" && remoteSt != "offline" && remoteSt != "terminated"
+                    )
+                    val isAlive = remoteSt != "inactive" && remoteSt != "offline" && remoteSt != "terminated" &&
+                        (freshByObservation || (advElapsed == null && freshByServerClock))
                     val calculatedStatus = if (remoteSt == "terminated") "terminated" else if (isAlive) "active" else "inactive"
                     if (dev.status != calculatedStatus) {
                         settingsManager.updateLinkedDeviceStatus(uuid, calculatedStatus)
@@ -180,14 +186,24 @@ class SettingsViewModel(
         val status = snap.status
         val lastSeen = snap.lastSeenMs
         val lastActive = snap.lastActiveMs
-        if (lastSeen > 0L) cachedLastSeenMs[uuid] = lastSeen
+        val prevSeen = cachedLastSeenMs[uuid] ?: 0L
+        val now = FirebaseManager.getServerNow()
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        if (lastSeen > 0L) {
+            cachedLastSeenMs[uuid] = lastSeen
+            if (lastSeen > prevSeen || (prevSeen == 0L && com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(now, lastSeen, FirebaseManager.PC_ONLINE_THRESHOLD_MS))) {
+                lastAdvanceRealtimeMs[uuid] = nowElapsed
+            }
+        }
         if (lastActive > 0L) cachedLastActiveMs[uuid] = lastActive
         if (status != null) cachedRemoteStatus[uuid] = status
 
-        val now = FirebaseManager.getServerNow()
-        val isOnline = lastSeen > 0L && com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(
+        val advElapsed = lastAdvanceRealtimeMs[uuid]
+        val freshByObs = advElapsed != null && (nowElapsed - advElapsed) <= FirebaseManager.PC_ONLINE_THRESHOLD_MS
+        val freshByClock = lastSeen > 0L && com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(
             now, lastSeen, FirebaseManager.PC_ONLINE_THRESHOLD_MS
-        ) && status != "inactive" && status != "offline" && status != "terminated"
+        )
+        val isOnline = status != "inactive" && status != "offline" && status != "terminated" && (freshByObs || freshByClock)
 
         val finalStatus = when {
             status == "terminated" -> "terminated"
@@ -219,6 +235,7 @@ class SettingsViewModel(
             if (!snapshot.exists()) {
                 cachedLastSeenMs.remove(uuid)
                 cachedLastActiveMs.remove(uuid)
+                lastAdvanceRealtimeMs.remove(uuid)
                 cachedRemoteStatus.remove(uuid)
                 deviceListeners.remove(uuid)?.let { listener ->
                     firebaseManager.devicesRef.child(uuid).removeEventListener(listener)
@@ -237,14 +254,24 @@ class SettingsViewModel(
             val isIdle = snapshot.child("isIdle").safeBoolean(false)
             val syncEnabled = if (snapshot.child("syncEnabled").exists()) snapshot.child("syncEnabled").safeBoolean(true) else true
 
-            if (lastSeen > 0L) cachedLastSeenMs[uuid] = lastSeen
+            val prevSeen = cachedLastSeenMs[uuid] ?: 0L
+            val now = FirebaseManager.getServerNow()
+            val nowElapsed = android.os.SystemClock.elapsedRealtime()
+            if (lastSeen > 0L) {
+                cachedLastSeenMs[uuid] = lastSeen
+                if (lastSeen > prevSeen || (prevSeen == 0L && com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(now, lastSeen, FirebaseManager.PC_ONLINE_THRESHOLD_MS))) {
+                    lastAdvanceRealtimeMs[uuid] = nowElapsed
+                }
+            }
             if (lastActive > 0L) cachedLastActiveMs[uuid] = lastActive
             if (status != null) cachedRemoteStatus[uuid] = status
 
-            val now = FirebaseManager.getServerNow()
-            val isOnline = com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(
+            val advElapsed = lastAdvanceRealtimeMs[uuid]
+            val freshByObs = advElapsed != null && (nowElapsed - advElapsed) <= FirebaseManager.PC_ONLINE_THRESHOLD_MS
+            val freshByClock = lastSeen > 0L && com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(
                 now, lastSeen, FirebaseManager.PC_ONLINE_THRESHOLD_MS
-            ) && status != "inactive" && status != "offline" && status != "terminated"
+            )
+            val isOnline = status != "inactive" && status != "offline" && status != "terminated" && (freshByObs || freshByClock)
 
             val finalStatus = when {
                 status == "terminated" -> "terminated"
@@ -637,6 +664,7 @@ class SettingsViewModel(
         deviceListeners.clear()
         cachedLastSeenMs.clear()
         cachedLastActiveMs.clear()
+        lastAdvanceRealtimeMs.clear()
         cachedRemoteStatus.clear()
     }
 

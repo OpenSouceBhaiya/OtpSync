@@ -389,7 +389,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (message.action === "device_terminated") {
             showTerminatedView();
         } else if (message.action === "status_update" && message.statusData) {
-            applyStatusData(message.statusData);
+            applyStatusData(message.statusData, true);
         } else if (message.action === "otp_received") {
             renderOtpHistory(true);
         } else if (message.action === "global_error_updated") {
@@ -533,16 +533,36 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    async function applyStatusData(data) {
+    let lastAppliedStatusSig = null;
+
+    function switchToView(viewId) {
+        const target = document.getElementById(viewId);
+        if (!target) return;
+        if (!target.classList.contains('hidden')) return;
+        hideAll();
+        target.classList.remove('hidden');
+    }
+
+    async function applyStatusData(data, fromBackground = false) {
         if (data.accountName && data.accountName.trim() !== '') {
             await chrome.storage.local.set({ userName: data.accountName.trim() });
         }
-        
-        // Immediately mirror exact status to background service worker so toolbar icon matches popup with 0 delay
-        chrome.runtime.sendMessage({ action: "sync_status_from_popup", statusData: data }).catch(() => {});
+
+        // Only push from popup -> background when triggered by popup's own poll (never echo back a background status_update!)
+        if (!fromBackground) {
+            chrome.runtime.sendMessage({ action: "sync_status_from_popup", statusData: data }).catch(() => {});
+        }
 
         const storageData = await chrome.storage.local.get(['userName']);
         const nameToShow = (data.accountName && data.accountName.trim() !== '') ? data.accountName.trim() : (storageData.userName || null);
+
+        const nextSig = `${data.status || ''}|${data.syncEnabled !== false}|${nameToShow || ''}|${data.language || ''}`;
+        if (lastAppliedStatusSig === nextSig) {
+            renderOtpHistory();
+            if (typeof updateNetworkStatus === 'function') updateNetworkStatus();
+            return;
+        }
+        lastAppliedStatusSig = nextSig;
 
         const statusIndicator = document.getElementById('statusIndicator');
         const statusText = document.getElementById('statusText');
@@ -567,7 +587,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
 
-        // If status is terminated or syncEnabled is false AND status is terminated, go direct to terminated view
+        // If status is terminated, go direct to terminated view
         if (data.status === 'terminated') {
             showTerminatedView();
             return;
@@ -583,27 +603,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (statusIndicator) statusIndicator.className = 'status-dot-container failing';
             if (statusText) statusText.textContent = "No Accounts Linked";
             if (logoContainer) logoContainer.classList.add('status-error');
-        } else if (data.syncEnabled === false) {
-            hideAll();
-            document.getElementById('paused-view').classList.remove('hidden');
+        } else if (data.syncEnabled === false || data.status === 'paused') {
+            switchToView('paused-view');
             renderGreeting(nameToShow);
             if (pausedSubtitle) pausedSubtitle.textContent = "Sync is paused. Enable the master sync switch in the OTP Sync Android app.";
-            if (statusIndicator) statusIndicator.className = 'status-dot-container warning';
-            if (statusText) statusText.textContent = "Sync Paused";
-            if (logoContainer) logoContainer.classList.add('status-warning');
-        } else if (data.status === 'paused') {
-            hideAll();
-            document.getElementById('paused-view').classList.remove('hidden');
-            renderGreeting(nameToShow);
-            if (pausedSubtitle) pausedSubtitle.textContent = "Sync is paused. Enable \"Instant Sync Engine\" in OTP Sync Android app.";
-            if (statusIndicator) statusIndicator.className = 'status-dot-container warning';
-            if (statusText) statusText.textContent = "Sync Paused";
-            if (logoContainer) logoContainer.classList.add('status-warning');
-        } else if (data.status === 'offline' && data.syncEnabled === false) {
-            hideAll();
-            document.getElementById('paused-view').classList.remove('hidden');
-            renderGreeting(nameToShow);
-            if (pausedSubtitle) pausedSubtitle.textContent = "Sync is paused in the OTP Sync Android app.";
             if (statusIndicator) statusIndicator.className = 'status-dot-container warning';
             if (statusText) statusText.textContent = "Sync Paused";
             if (logoContainer) logoContainer.classList.add('status-warning');
@@ -612,7 +615,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (linkedView.classList.contains('hidden')) {
                 showLinkedState(nameToShow);
             } else {
-                // Already showing linked view, just update the name
                 renderGreeting(nameToShow);
             }
             if (statusIndicator) statusIndicator.className = 'status-dot-container working';
@@ -628,11 +630,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function showLinkedState(nameOverride) {
-        hideAll();
-        document.getElementById('linked-view').classList.remove('hidden');
+        switchToView('linked-view');
         renderGreeting(nameOverride);
         renderOtpHistory();
-        // Play wave animation once when linked view is shown
         setTimeout(playWave, 300);
     }
 

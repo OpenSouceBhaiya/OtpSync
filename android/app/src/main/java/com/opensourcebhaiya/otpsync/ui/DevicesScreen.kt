@@ -36,18 +36,18 @@ data class LinkedDevice(
     val lastSeenMs: Long = 0L,
     val lastActiveMs: Long = 0L,
     val isIdle: Boolean = false,
-    val syncEnabled: Boolean = true
+    val syncEnabled: Boolean = true,
+    val onlineSinceMs: Long = 0L
 )
 
-private fun formatDeviceRelativeTime(nowMs: Long, tsMs: Long): String? {
+private fun formatOfflineLastActiveClock(tsMs: Long): String? {
     if (tsMs <= 0L) return null
-    val diffSec = ((nowMs - tsMs) / 1000L).coerceAtLeast(0L)
-    return when {
-        diffSec < 60L -> "Just now"
-        diffSec < 3600L -> "${diffSec / 60L}m ago"
-        diffSec < 86400L -> "${diffSec / 3600L}h ago"
-        else -> "${diffSec / 86400L}d ago"
-    }
+    val nowCal = java.util.Calendar.getInstance()
+    val tsCal = java.util.Calendar.getInstance().apply { timeInMillis = tsMs }
+    val sameDay = nowCal.get(java.util.Calendar.YEAR) == tsCal.get(java.util.Calendar.YEAR) &&
+        nowCal.get(java.util.Calendar.DAY_OF_YEAR) == tsCal.get(java.util.Calendar.DAY_OF_YEAR)
+    val pattern = if (sameDay) "h:mm a" else "MMM dd 'at' h:mm a"
+    return java.text.SimpleDateFormat(pattern, java.util.Locale.getDefault()).format(java.util.Date(tsMs))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -66,12 +66,12 @@ fun DevicesScreen(
     var deletingDeviceIds by remember { mutableStateOf(setOf<String>()) }
     val context = androidx.compose.ui.platform.LocalContext.current
 
-    var nowTickMs by remember { mutableStateOf(com.opensourcebhaiya.otpsync.data.FirebaseManager.getServerNow()) }
+    var nowWallMs by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         viewModel.refreshDevicePresenceFast()
         while (true) {
             delay(5000L)
-            nowTickMs = com.opensourcebhaiya.otpsync.data.FirebaseManager.getServerNow()
+            nowWallMs = System.currentTimeMillis()
         }
     }
 
@@ -263,27 +263,26 @@ fun DevicesScreen(
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFFFB020)))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            val lastKnownTs = maxOf(device.lastSeenMs, device.lastActiveMs)
-                                            val offlineAgo = formatDeviceRelativeTime(nowTickMs, lastKnownTs)
-                                            val offlineText = if (offlineAgo != null) {
-                                                "${com.opensourcebhaiya.otpsync.data.AppStrings.get("session_offline", currentLang)} • $offlineAgo"
-                                            } else {
-                                                com.opensourcebhaiya.otpsync.data.AppStrings.get("session_offline", currentLang)
-                                            }
-                                            Text(offlineText, color = Color(0xFFFFB020), fontSize = 12.sp)
+                                            Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("session_offline", currentLang), color = Color(0xFFFFB020), fontSize = 12.sp)
+                                        }
+                                        val lastKnownTs = maxOf(device.lastActiveMs, device.lastSeenMs)
+                                        val lastClockStr = formatOfflineLastActiveClock(lastKnownTs) ?: device.dateLinked.takeIf { it.isNotBlank() }
+                                        if (lastClockStr != null) {
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = "${com.opensourcebhaiya.otpsync.data.AppStrings.get("last_active_prefix", currentLang)} • $lastClockStr",
+                                                color = Color.Gray,
+                                                fontSize = 11.sp
+                                            )
                                         }
                                     } else {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF00FFA3)))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            val activityTs = if (device.lastActiveMs > 0L) device.lastActiveMs else device.lastSeenMs
-                                            val activeAgo = formatDeviceRelativeTime(nowTickMs, activityTs)
+                                            val showJustNow = device.onlineSinceMs > 0L && (nowWallMs - device.onlineSinceMs) in 0L until 120_000L
                                             val statusBase = com.opensourcebhaiya.otpsync.data.AppStrings.get("active_status", currentLang)
-                                            val timeText = when {
-                                                activeAgo != null -> "$statusBase • $activeAgo"
-                                                else -> "$statusBase • ${device.dateLinked}"
-                                            }
-                                            Text(timeText, color = if (activeAgo == "Just now") Color(0xFF00FFA3) else Color.Gray, fontSize = 12.sp)
+                                            val timeText = if (showJustNow) "$statusBase • Just now" else statusBase
+                                            Text(timeText, color = Color(0xFF00FFA3), fontSize = 12.sp)
                                         }
                                     }
                                 }
@@ -342,11 +341,16 @@ fun DevicesScreen(
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(liveSelectedDevice.name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
-                val activityTs = if (liveSelectedDevice.lastActiveMs > 0L) liveSelectedDevice.lastActiveMs else liveSelectedDevice.lastSeenMs
-                val activeAgo = formatDeviceRelativeTime(nowTickMs, activityTs)
-                if (activeAgo != null) {
+                val lastKnownTs = maxOf(liveSelectedDevice.lastActiveMs, liveSelectedDevice.lastSeenMs)
+                val sheetClockStr = formatOfflineLastActiveClock(lastKnownTs)
+                if (liveSelectedDevice.status == "inactive" && sheetClockStr != null) {
                     val prefix = com.opensourcebhaiya.otpsync.data.AppStrings.get("last_active_prefix", currentLang)
-                    Text("$prefix • $activeAgo", color = if (liveSelectedDevice.status == "active" && activeAgo == "Just now") Color(0xFF00FFA3) else Color.Gray, fontSize = 13.sp)
+                    Text("$prefix • $sheetClockStr", color = Color(0xFFFFB020), fontSize = 13.sp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                } else if (liveSelectedDevice.status == "active") {
+                    val showJustNow = liveSelectedDevice.onlineSinceMs > 0L && (nowWallMs - liveSelectedDevice.onlineSinceMs) in 0L until 120_000L
+                    val statusBase = com.opensourcebhaiya.otpsync.data.AppStrings.get("active_status", currentLang)
+                    Text(if (showJustNow) "$statusBase • Just now" else statusBase, color = Color(0xFF00FFA3), fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(4.dp))
                 }
                 val timeText = if (liveSelectedDevice.lastOtpCapturedTime != null) "${com.opensourcebhaiya.otpsync.data.AppStrings.get("last_captured_prefix", currentLang)} ${liveSelectedDevice.lastOtpCapturedTime}" else "${com.opensourcebhaiya.otpsync.data.AppStrings.get("linked_on_prefix", currentLang)} ${liveSelectedDevice.dateLinked}"
