@@ -70,8 +70,19 @@ function startHeartbeatLoop(uuid) {
 
     pulseFn = pulse;
     pulse(true); // Immediate initial pulse with lastActive
-    heartbeatInterval = setInterval(() => pulse(false), 4000); // 4s server-timestamped heartbeat with 18s Android TTL
+    heartbeatInterval = setInterval(() => pulse(false), 2500); // Fast 2.5s server-timestamped heartbeat with 8s Android TTL
 }
+
+// Lightweight keepalive port to background SW
+function connectBgPort() {
+    try {
+        const port = chrome.runtime.connect({ name: 'offscreen-sse' });
+        port.onDisconnect.addListener(() => {
+            setTimeout(connectBgPort, 1000);
+        });
+    } catch (_) {}
+}
+connectBgPort();
 
 // Notify Firebase cleanly via fetch keepalive PATCH (unlike sendBeacon which forces POST and corrupts keys!)
 function notifyUnloadInactive() {
@@ -166,7 +177,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 try {
                     const parsed = JSON.parse(e.data);
                     if (parsed && parsed.data && parsed.data.iv && parsed.data.data) {
-                        notifyBg('sse_otp');
+                        notifyBg('sse_otp', { otpPayload: parsed.data });
                     }
                 } catch (_) {}
             });
@@ -175,7 +186,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 try {
                     const parsed = JSON.parse(e.data);
                     if (parsed && parsed.data && (parsed.data.iv || parsed.data.data)) {
-                        notifyBg('sse_otp');
+                        notifyBg('sse_otp', { otpPayload: parsed.data });
                     }
                 } catch (_) {}
             });

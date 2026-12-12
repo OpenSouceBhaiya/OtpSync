@@ -371,6 +371,33 @@ class FirebaseManager {
         }
     }
 
+    suspend fun warmUpConnection() = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url("$RTDB_BASE_URL/.settings/serverTimeOffset.json")
+                .head()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                updateOffsetFromHttpDate(resp.header("Date"))
+            }
+        } catch (_: Exception) {}
+    }
+
+    suspend fun pingDeviceLive(uuid: String) = withContext(Dispatchers.IO) {
+        if (!UUID_SAFE_REGEX.matches(uuid)) return@withContext
+        try {
+            val auth = ensureAuthUid() ?: return@withContext
+            val payload = JSONObject().put("livePeep", JSONObject().put(".sv", "timestamp")).toString()
+            val req = Request.Builder()
+                .url(appendAuthQuery("$RTDB_BASE_URL/devices/$uuid.json", auth.second))
+                .patch(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                updateOffsetFromHttpDate(resp.header("Date"))
+            }
+        } catch (_: Exception) {}
+    }
+
     suspend fun updateAccountName(uuids: List<String>, accountName: String?) {
         ensureAuthUid()
         val safeAccount = accountName?.trim()?.take(60)?.takeIf { it.isNotEmpty() }

@@ -98,6 +98,7 @@ class SettingsViewModel(
     private val cachedLastSeenMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val cachedLastActiveMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val lastAdvanceRealtimeMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastPingSentRealtimeMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val cachedRemoteStatus = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private val otpPrefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sharedPreferences, key ->
@@ -125,10 +126,11 @@ class SettingsViewModel(
         checkForegroundServiceStatePublic()
         updateFirebaseAccountName()
 
-        // Local deadline ticker (every 2s): checks monotonic last-observed heartbeat advance so phone clock skew never causes false offline flickers
+        // Fast 1s local deadline ticker + active livePeep ping: checks monotonic heartbeat advance so live PCs never flicker,
+        // and unreachable PCs drop offline cleanly within ~8s (or <1s when Chrome sends inactive on close).
         viewModelScope.launch {
             while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) {
-                kotlinx.coroutines.delay(2000)
+                kotlinx.coroutines.delay(1000)
                 val currentDevices = settingsManager.getLinkedDevicesMetadata()
                 val nowTime = FirebaseManager.getServerNow()
                 val nowElapsed = android.os.SystemClock.elapsedRealtime()
@@ -144,6 +146,16 @@ class SettingsViewModel(
                     )
                     val isAlive = remoteSt != "inactive" && remoteSt != "offline" && remoteSt != "terminated" &&
                         (freshByObservation || (advElapsed == null && freshByServerClock))
+
+                    // Active ping when PC hasn't pulsed for >3.5s so live Chrome proves liveness in ~150ms
+                    if (isAlive && advElapsed != null && (nowElapsed - advElapsed) > 3500L) {
+                        val prevPing = lastPingSentRealtimeMs[uuid] ?: 0L
+                        if (nowElapsed - prevPing > 4000L) {
+                            lastPingSentRealtimeMs[uuid] = nowElapsed
+                            launch { firebaseManager.pingDeviceLive(uuid) }
+                        }
+                    }
+
                     val calculatedStatus = if (remoteSt == "terminated") "terminated" else if (isAlive) "active" else "inactive"
                     if (dev.status != calculatedStatus) {
                         settingsManager.updateLinkedDeviceStatus(uuid, calculatedStatus)
@@ -173,6 +185,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             for (uuid in uuids) {
                 if (pendingLinkWrites.contains(uuid) || failedLinkWrites.contains(uuid)) continue
+                launch { firebaseManager.pingDeviceLive(uuid) }
                 launch {
                     val snap = firebaseManager.fetchDeviceStatusForUi(uuid) ?: return@launch
                     applyFetchedUiSnapshot(uuid, snap)

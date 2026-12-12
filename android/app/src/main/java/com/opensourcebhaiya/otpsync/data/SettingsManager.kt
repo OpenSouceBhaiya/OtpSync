@@ -9,38 +9,7 @@ import androidx.security.crypto.MasterKey
  */
 class SettingsManager(context: Context) {
 
-    private val sharedPreferences: android.content.SharedPreferences
-
-    init {
-        sharedPreferences = try {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            try {
-                EncryptedSharedPreferences.create(
-                    context,
-                    "secure_otp_prefs",
-                    masterKey,
-                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                )
-            } catch (e: Exception) {
-                // Samsung devices and general Keystore corruption can cause this to crash.
-                // Clear the corrupt preferences file and retry.
-                context.getSharedPreferences("secure_otp_prefs", Context.MODE_PRIVATE).edit().clear().commit()
-                EncryptedSharedPreferences.create(
-                    context,
-                    "secure_otp_prefs",
-                    masterKey,
-                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                )
-            }
-        } catch (e: Exception) {
-            // Catastrophic Keystore failure on this specific device. Fallback to standard SharedPreferences.
-            context.getSharedPreferences("secure_otp_prefs_fallback", Context.MODE_PRIVATE)
-        }
-    }
+    private val sharedPreferences: android.content.SharedPreferences = getOrCreatePrefs(context.applicationContext ?: context)
     
     fun clearConfig() {
         sharedPreferences.edit()
@@ -433,6 +402,39 @@ class SettingsManager(context: Context) {
         }
 
     companion object {
+        @Volatile
+        private var cachedPrefs: android.content.SharedPreferences? = null
+
+        private fun getOrCreatePrefs(appContext: Context): android.content.SharedPreferences {
+            return cachedPrefs ?: synchronized(this) {
+                cachedPrefs ?: try {
+                    val masterKey = MasterKey.Builder(appContext)
+                        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                        .build()
+                    try {
+                        EncryptedSharedPreferences.create(
+                            appContext,
+                            "secure_otp_prefs",
+                            masterKey,
+                            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                        )
+                    } catch (e: Exception) {
+                        appContext.getSharedPreferences("secure_otp_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+                        EncryptedSharedPreferences.create(
+                            appContext,
+                            "secure_otp_prefs",
+                            masterKey,
+                            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                        )
+                    }
+                } catch (e: Exception) {
+                    appContext.getSharedPreferences("secure_otp_prefs_fallback", Context.MODE_PRIVATE)
+                }.also { cachedPrefs = it }
+            }
+        }
+
         private const val KEY_CONNECTED_ACCOUNTS = "connected_accounts"
         private const val KEY_DISABLED_SYNC_ACCOUNTS = "disabled_sync_accounts"
         private const val KEY_BIOMETRIC_LOCK = "biometric_lock"

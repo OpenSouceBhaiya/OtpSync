@@ -17,9 +17,9 @@
     align-items: center !important;
     gap: 14px !important;
     z-index: 2147483646 !important;
-    transform: translateX(380px) !important;
+    transform: translateX(calc(100% + 48px)) !important;
     opacity: 0 !important;
-    transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease-out !important;
+    transition: transform 0.36s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.24s ease-out !important;
     will-change: transform, opacity !important;
     pointer-events: auto !important;
     cursor: pointer !important;
@@ -38,7 +38,7 @@
 }
 
 #otpsync-toast.hide {
-    transform: translateX(380px) !important;
+    transform: translateX(calc(100% + 48px)) !important;
     opacity: 0 !important;
     transition: transform 0.3s cubic-bezier(0.4, 0, 1, 1), opacity 0.2s ease-in !important;
     pointer-events: none !important;

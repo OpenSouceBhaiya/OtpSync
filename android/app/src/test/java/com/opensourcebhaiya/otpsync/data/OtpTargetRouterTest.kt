@@ -268,9 +268,9 @@ class OtpTargetRouterTest {
     }
 
     @Test
-    fun offlineAt20SecondsWithinTightTtl() {
+    fun offlineAt10SecondsWithinTightTtl() {
         val pc = activePc(
-            lastSeen = now - 20_000L,
+            lastSeen = now - 10_000L,
             intentActive = true,
             intentTs = now - 5_000L,
             intentHost = "amazon.in"

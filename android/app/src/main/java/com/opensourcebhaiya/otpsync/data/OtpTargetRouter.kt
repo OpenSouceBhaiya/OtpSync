@@ -8,7 +8,7 @@ import kotlin.math.max
  * or bystander device leakage.
  */
 object OtpTargetRouter {
-    const val PC_ONLINE_THRESHOLD_MS = 18_000L         // 18s (offscreen heartbeat pulses every 4s)
+    const val PC_ONLINE_THRESHOLD_MS = 8_000L          // 8s (offscreen heartbeat pulses every 2.5s + livePeep ping)
     const val FUTURE_SKEW_TOLERANCE_MS = 30_000L       // Tolerate up to 30s clock skew if offset not synced
     const val FRESH_INTENT_THRESHOLD_MS = 120_000L     // 2m window after explicit click/submit/OTP-screen/API trigger
     const val ACTIVE_AUTH_THRESHOLD_MS = 180_000L      // 3m window for live-refreshed login/checkout sessions

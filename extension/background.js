@@ -317,13 +317,44 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.storage.local.get(['linked', 'uuid', 'aesKey', 'terminated', 'lastKnownIconState'], async (data) => {
     if (data.linked && !data.terminated && data.uuid && data.aesKey && UUID_SAFE_REGEX.test(data.uuid)) {
-        if (data.lastKnownIconState && data.lastKnownIconState !== 'none') {
+        if (currentIconState === 'none' && data.lastKnownIconState && data.lastKnownIconState !== 'none') {
             setToolbarIcon(data.lastKnownIconState);
         }
         const hasDoc = await chrome.offscreen.hasDocument().catch(() => false);
         startListening(data.uuid, data.aesKey, !hasDoc);
-    } else {
+    } else if (currentIconState === 'none') {
         setToolbarIcon('error', true);
+    }
+});
+
+// Send inactive status immediately when the last Chrome browser window is closed
+try {
+    chrome.windows.onRemoved.addListener(() => {
+        chrome.windows.getAll({}, (wins) => {
+            if (wins && wins.length > 0) return;
+            chrome.storage.local.get(['linked', 'terminated', 'uuid'], async (data) => {
+                if (!data || !data.linked || data.terminated || !data.uuid || !UUID_SAFE_REGEX.test(data.uuid)) return;
+                const session = await OtpSyncAuth.getFirebaseAuthSession().catch(() => null);
+                if (!session || !session.idToken) return;
+                const url = OtpSyncAuth.buildAuthedUrl(
+                    `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}.json`,
+                    session.idToken
+                );
+                fetch(url, {
+                    method: 'PATCH',
+                    keepalive: true,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ status: "inactive" })
+                }).catch(() => {});
+            });
+        });
+    });
+} catch (_) {}
+
+// Accept persistent keepalive port from offscreen document cleanly
+chrome.runtime.onConnect.addListener((port) => {
+    if (port && port.name === 'offscreen-sse') {
+        port.onDisconnect.addListener(() => {});
     }
 });
 
@@ -452,9 +483,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             sendDeviceHeartbeat(data.uuid, true, false);
         });
     } else if (!isFromTab && message.action === "sse_otp") {
-        // SSE fired a real OTP event — fetch it immediately
+        // SSE fired a real OTP event — decrypt direct payload with 0 extra fetch roundtrip when available
         chrome.storage.local.get(['uuid', 'aesKey'], (data) => {
-            if (data.uuid && data.aesKey) fetchOtpImmediately(data.uuid, data.aesKey);
+            if (data.uuid && data.aesKey) fetchOtpImmediately(data.uuid, data.aesKey, null, message.otpPayload || null);
         });
     } else if (!isFromTab && message.action === "sse_device") {
         chrome.storage.local.get(['uuid', 'linked', 'terminated'], (data) => {
@@ -652,9 +683,11 @@ async function startListening(uuid, aesKeyBase64, force = false) {
         return;
     }
 
-    const storedState = await chrome.storage.local.get(['lastKnownIconState']).catch(() => ({}));
-    if (storedState && storedState.lastKnownIconState && storedState.lastKnownIconState !== 'none') {
-        setToolbarIcon(storedState.lastKnownIconState);
+    if (currentIconState === 'none') {
+        const storedState = await chrome.storage.local.get(['lastKnownIconState']).catch(() => ({}));
+        if (currentIconState === 'none' && storedState && storedState.lastKnownIconState && storedState.lastKnownIconState !== 'none') {
+            setToolbarIcon(storedState.lastKnownIconState);
+        }
     }
 
     // Serialize offscreen creation/teardown via singleton promise to avoid race errors
@@ -674,10 +707,11 @@ async function startListening(uuid, aesKeyBase64, force = false) {
                     }
                     await chrome.offscreen.createDocument({
                         url: 'offscreen.html',
-                        reasons: ['CLIPBOARD', 'AUDIO_PLAYBACK'],
-                        justification: 'SSE Connection, Clipboard and Audio chime'
+                        // Omit AUDIO_PLAYBACK reason so Chrome does NOT auto-close offscreen after 30s of silence
+                        reasons: ['CLIPBOARD', 'DOM_PARSER'],
+                        justification: 'Persistent Firebase SSE listener, OTP clipboard copy, and HTML parsing'
                     });
-                    await new Promise(resolve => setTimeout(resolve, 400));
+                    await new Promise(resolve => setTimeout(resolve, 250));
                 }
                 chrome.runtime.sendMessage({ target: 'offscreen', type: 'start-sse', uuid }).catch(() => {});
             } finally {
@@ -746,7 +780,7 @@ async function startListening(uuid, aesKeyBase64, force = false) {
 
 let isFetchingOtp = false;
 
-async function fetchOtpImmediately(uuid, aesKeyBase64, providedCryptoKey = null) {
+async function fetchOtpImmediately(uuid, aesKeyBase64, providedCryptoKey = null, directOtpData = null) {
     if (isFetchingOtp) {
         pendingOtpRefetch = true;
         return;
@@ -767,9 +801,13 @@ async function fetchOtpImmediately(uuid, aesKeyBase64, providedCryptoKey = null)
 
         const dbBaseUrl = `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app`;
         const otpsUrl = `${dbBaseUrl}/otps/${uuid}.json`;
-        const otpRes = await OtpSyncAuth.authFetch(otpsUrl, { cache: 'no-store', timeoutMs: 5000 });
-        if (!otpRes.ok) return;
-        const otpData = await otpRes.json();
+
+        let otpData = (directOtpData && directOtpData.iv && directOtpData.data) ? directOtpData : null;
+        if (!otpData) {
+            const otpRes = await OtpSyncAuth.authFetch(otpsUrl, { cache: 'no-store', timeoutMs: 5000 });
+            if (!otpRes.ok) return;
+            otpData = await otpRes.json();
+        }
 
         if (otpData && otpData.iv && otpData.data) {
             const sig = otpData.iv + otpData.data;
@@ -807,12 +845,12 @@ async function copyToClipboard(text) {
         if (!hasDoc) {
             await chrome.offscreen.createDocument({
                 url: 'offscreen.html',
-                reasons: ['CLIPBOARD', 'AUDIO_PLAYBACK'],
+                reasons: ['CLIPBOARD', 'DOM_PARSER'],
                 justification: 'Copy OTP to clipboard and play chime'
             }).catch(e => { 
                 if(!e.message.includes("single offscreen document")) throw e; 
             });
-            await new Promise(resolve => setTimeout(resolve, 200));
+            await new Promise(resolve => setTimeout(resolve, 150));
         }
         chrome.runtime.sendMessage({ type: 'copy-data-to-clipboard', target: 'offscreen', data: text }).catch(() => {});
     } catch (e) { /* offscreen unavailable */ }

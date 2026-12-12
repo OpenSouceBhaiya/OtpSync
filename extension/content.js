@@ -173,9 +173,9 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
             toast = null;
             isDismissing = false;
         } else if (toast.dataset.showUntil === String(showUntil) && toast.dataset.otp === otp) {
-            // Exact duplicate delivery event for the already-active toast (e.g. storage.onChanged right after show_toast_and_copy)
+            // Exact duplicate delivery event for the already-mounted/sliding toast
             return;
-        } else if (shouldSlideIn && toast.classList.contains('show')) {
+        } else if (shouldSlideIn && (toast.classList.contains('show') || toast.dataset.slidingIn === '1')) {
             // Smoothly slide old toast out before sliding the fresh / re-sent toast in from right-to-left
             if (currentToastTimer) clearTimeout(currentToastTimer);
             currentToastTimer = null;
@@ -267,19 +267,21 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
     });
 
     if (shouldSlideIn) {
+        toast.dataset.slidingIn = '1';
+        // Force initial off-screen translateX/opacity layout commit so CSS transition always slides smoothly right-to-left
+        void toast.offsetWidth;
         requestAnimationFrame(() => {
-            requestAnimationFrame(() => {
+            if (toast && toast.parentNode) {
                 toast.classList.add('show');
-            });
+            }
         });
     } else {
         // Pinned sticky feel: instant presence with zero jitter across tab switches!
         toast.style.transition = 'none';
         toast.classList.add('show');
+        void toast.offsetWidth;
         requestAnimationFrame(() => {
-            requestAnimationFrame(() => {
-                toast.style.transition = '';
-            });
+            if (toast) toast.style.transition = '';
         });
     }
 
