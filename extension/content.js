@@ -46,7 +46,7 @@ if (IS_TOP_FRAME) {
         if (area === 'local' && changes.pendingToast) {
             const pt = changes.pendingToast.newValue;
             if (pt && pt.showUntil && pt.showUntil > Date.now()) {
-                if (document.hidden) return; // Strict: NEVER render on background tabs
+                if (document.hidden || pt.suppressedInPage) return; // Never render on hidden tabs or when desktop notification handled it
                 const oldPt = changes.pendingToast.oldValue;
                 const isNewToast = !oldPt || oldPt.otp !== pt.otp || oldPt.showUntil !== pt.showUntil;
                 renderPinnedToast(pt.otp, pt.sender, pt.showUntil, Boolean(pt.isDuplicate), isNewToast);

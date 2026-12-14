@@ -180,16 +180,88 @@ class FirebaseManager {
         }
     }
 
-    suspend fun removeDevice(uuid: String) {
-        if (!UUID_SAFE_REGEX.matches(uuid)) return
-        ensureAuthUid()
-        try {
-            activeExpiryJobs.remove(uuid)?.cancel()
-            devicesRef.child(uuid).removeValue().await()
-            otpsRef.child(uuid).removeValue().await()
-        } catch (e: Exception) {
-            Log.e("FirebaseManager", "Failed to remove device $uuid", e)
+    private suspend fun executeRestRequestWithAuthRetry(
+        path: String,
+        method: String,
+        jsonBody: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val initialToken = ensureAuthUid()?.second ?: return@withContext false
+        var currentToken = initialToken
+        for (attempt in 0..1) {
+            try {
+                val builder = Request.Builder()
+                    .url(appendAuthQuery("$RTDB_BASE_URL/$path", currentToken))
+                when (method) {
+                    "PATCH" -> builder.patch((jsonBody ?: "{}").toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    "DELETE" -> builder.delete()
+                    else -> return@withContext false
+                }
+                httpClient.newCall(builder.build()).execute().use { resp ->
+                    if (resp.code == 401 && attempt == 0) {
+                        currentToken = ensureAuthUid(forceRefreshToken = true)?.second ?: return@withContext false
+                        return@use
+                    }
+                    return@withContext resp.isSuccessful
+                }
+            } catch (e: Exception) {
+                if (attempt == 1) {
+                    Log.w("FirebaseManager", "REST $method failed for $path: ${e.message}")
+                    return@withContext false
+                }
+            }
         }
+        false
+    }
+
+    /**
+     * Signals immediate termination via fast RTDB REST so Chrome SSE unlinks in <200ms,
+     * then deletes device & OTP nodes cleanly with Firebase SDK fallback.
+     */
+    suspend fun terminateAndDeleteDevice(uuid: String) {
+        if (!UUID_SAFE_REGEX.matches(uuid)) return
+        activeExpiryJobs.remove(uuid)?.cancel()
+
+        val terminateJson = JSONObject().apply {
+            put("status", "terminated")
+            put("syncEnabled", false)
+        }.toString()
+
+        val patchedRest = executeRestRequestWithAuthRetry("devices/$uuid.json", "PATCH", terminateJson)
+        if (!patchedRest) {
+            try {
+                withTimeoutOrNull(3500) {
+                    devicesRef.child(uuid).updateChildren(
+                        mapOf<String, Any>("status" to "terminated", "syncEnabled" to false)
+                    ).await()
+                }
+            } catch (e: Exception) {
+                Log.w("FirebaseManager", "SDK terminate patch failed for $uuid: ${e.message}")
+            }
+        }
+
+        kotlinx.coroutines.delay(2500)
+
+        val deletedDeviceRest = executeRestRequestWithAuthRetry("devices/$uuid.json", "DELETE")
+        if (!deletedDeviceRest) {
+            try {
+                withTimeoutOrNull(3500) { devicesRef.child(uuid).removeValue().await() }
+            } catch (e: Exception) {
+                Log.w("FirebaseManager", "SDK device delete failed for $uuid: ${e.message}")
+            }
+        }
+
+        val deletedOtpRest = executeRestRequestWithAuthRetry("otps/$uuid.json", "DELETE")
+        if (!deletedOtpRest) {
+            try {
+                withTimeoutOrNull(3500) { otpsRef.child(uuid).removeValue().await() }
+            } catch (e: Exception) {
+                Log.w("FirebaseManager", "SDK otps delete failed for $uuid: ${e.message}")
+            }
+        }
+    }
+
+    suspend fun removeDevice(uuid: String) {
+        terminateAndDeleteDevice(uuid)
     }
 
     suspend fun linkDeviceMetadata(

@@ -449,21 +449,11 @@ class SettingsViewModel(
         refreshLinkedDevices()
         checkForegroundServiceStatePublic()
 
-        viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
+        viewModelScope.launch(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
             try {
-                firebaseManager.ensureAuthUid()
-                // Mark as terminated in Firebase so the extension knows immediately
-                val updates = mapOf<String, Any>(
-                    "status" to "terminated",
-                    "syncEnabled" to false
-                )
-                firebaseManager.devicesRef.child(uuid).updateChildren(updates).await()
-                // Give Firebase a moment, then delete the node entirely
-                kotlinx.coroutines.delay(1500)
-                firebaseManager.devicesRef.child(uuid).removeValue().await()
-                firebaseManager.otpsRef.child(uuid).removeValue().await()
-            } catch (e: Exception) {
-                // Ignore if it fails due to network
+                firebaseManager.terminateAndDeleteDevice(uuid)
+            } catch (_: Exception) {
+                // Ignore if offline
             }
         }
     }

@@ -26,25 +26,29 @@
         .wave-emoji-wrap {
             display: inline-flex;
             align-items: center;
+            justify-content: center;
+            width: 28px;
+            height: 28px;
             cursor: pointer;
             margin-right: 8px;
             vertical-align: middle;
             position: relative;
             user-select: none;
+            flex-shrink: 0;
         }
         .wave-emoji-wrap img.wave-img {
             width: 28px;
             height: 28px;
             display: block;
         }
-        /* Static (non-animated) fallback shown by default */
+        /* Static Noto SVG shown by default (matches animated Noto GIF identically) */
         .wave-static {
-            font-size: 24px;
-            line-height: 1;
+            width: 28px;
+            height: 28px;
             display: block;
-            transition: opacity 0.3s ease-in-out;
+            transition: opacity 0.25s ease-in-out;
         }
-        /* Animated gif overlaid, shown only during animation */
+        /* Animated GIF overlaid, shown only during wave playback */
         .wave-animated {
             position: absolute;
             top: 0; left: 0;
@@ -52,7 +56,7 @@
             height: 28px;
             opacity: 0;
             pointer-events: none;
-            transition: opacity 0.3s ease-in-out;
+            transition: opacity 0.25s ease-in-out;
         }
         .wave-animated.playing {
             opacity: 1;
@@ -146,10 +150,10 @@
         <div id="linked-view" class="view hidden">
             <!-- Greeting with animated wave hand -->
             <div id="greeting-text" class="popup-greeting" style="display: flex; justify-content: center; align-items: center; width: 100%;">
-                <span class="wave-emoji-wrap" id="wave-btn" title="Click to wave!" style="margin-right: 8px;">
-                    <!-- Static emoji shown normally using native font -->
-                    <span class="wave-static" id="wave-static" style="font-size: 24px; line-height: 28px; display: inline-block;">👋</span>
-                    <!-- Animated GIF shown only when waving — loaded lazily -->
+                <span class="wave-emoji-wrap" id="wave-btn" title="Click to wave!">
+                    <!-- Static Noto SVG matches animated Noto GIF seamlessly -->
+                    <img id="wave-static" class="wave-img wave-static" src="wave_static.svg" alt="👋" width="28" height="28">
+                    <!-- Animated GIF shown only when waving -->
                     <img id="wave-animated" class="wave-animated" alt="👋" width="28" height="28">
                 </span>
                 <div style="display: flex; flex-direction: column; justify-content: center; align-items: flex-start; overflow: hidden; padding-top: 2px; gap: 2px;">
@@ -261,6 +265,27 @@
             </a>
         </div>
         
+        <!-- Bottom Live Diagnostics & Debug Log -->
+        <div id="debug-log-wrapper" class="debug-log-wrapper">
+            <div class="debug-log-header" id="debug-log-header">
+                <div class="debug-log-title-wrap">
+                    <span class="debug-live-dot" id="debug-live-dot"></span>
+                    <span>Debug Log</span>
+                    <span class="debug-count-badge" id="debug-log-count">0</span>
+                </div>
+                <div class="debug-log-actions">
+                    <button type="button" id="copy-debug-log-btn" class="debug-copy-btn">Copy Log</button>
+                    <button type="button" id="clear-debug-log-btn" class="debug-clear-btn">Clear</button>
+                    <button type="button" id="toggle-debug-log-btn" class="debug-toggle-btn" aria-expanded="true" title="Collapse/Expand">▾</button>
+                </div>
+            </div>
+            <div id="debug-log-body" class="debug-log-body">
+                <div id="debug-log-list" class="debug-log-list">
+                    <div class="debug-log-empty">No events captured yet.</div>
+                </div>
+            </div>
+        </div>
+
         <div class="footer-credit">
             Made with <span style="color: #FF4444;">❤️</span> by <a href="https://www.opensourcebhaiya.com/" target="_blank" style="color: inherit; text-decoration: none; font-weight: 600;">OpenSourceBhaiya</a>
         </div>

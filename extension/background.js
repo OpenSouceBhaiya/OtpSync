@@ -23,6 +23,29 @@ let cachedCryptoKey = null;
 const handledCipherSignatures = new Map(); // cipherSig -> timestampMs
 const UUID_SAFE_REGEX = /^[a-zA-Z0-9_-]{10,64}$/;
 const activeLoginFrames = new Map(); // tabId -> Set of frameIds
+let debugLogBuffer = null;
+let debugLogWriteChain = Promise.resolve();
+
+function appendDebugLog(tag, msg) {
+    if (!msg) return;
+    const cleanTag = String(tag || 'EXT').toUpperCase().slice(0, 12);
+    const cleanMsg = String(msg).replace(/\s+/g, ' ').trim().slice(0, 220);
+    if (!cleanMsg) return;
+    const entry = { tag: cleanTag, msg: cleanMsg, time: Date.now() };
+    debugLogWriteChain = debugLogWriteChain.then(async () => {
+        try {
+            if (!Array.isArray(debugLogBuffer)) {
+                const stored = await chrome.storage.local.get(['debugLogs']).catch(() => ({}));
+                debugLogBuffer = (stored && Array.isArray(stored.debugLogs)) ? stored.debugLogs : [];
+            }
+            debugLogBuffer.unshift(entry);
+            if (debugLogBuffer.length > 80) debugLogBuffer.length = 80;
+            await chrome.storage.local.set({ debugLogs: debugLogBuffer });
+            chrome.runtime.sendMessage({ action: "debug_log_updated" }).catch(() => {});
+        } catch (_) {}
+    }).catch(() => {});
+}
+self.__otpSyncAppendLog = appendDebugLog;
 
 function deriveIconStateFromStatus(statusData) {
     if (!statusData || !statusData.dateLinked || statusData.status === 'terminated') {
@@ -41,14 +64,16 @@ function handleDeviceTerminated(uuid) {
     isListening = false;
     pollGeneration++;
     if (pollTimerId) { clearTimeout(pollTimerId); pollTimerId = null; }
-    chrome.storage.local.get(['appLanguage', 'fbAuth']).catch(() => ({})).then(async (saved) => {
+    appendDebugLog('UNLINK', 'Device terminated remotely or unlinked');
+    chrome.storage.local.get(['appLanguage', 'fbAuth', 'debugLogs']).catch(() => ({})).then(async (saved) => {
         await chrome.storage.local.clear().catch(() => {});
         await chrome.storage.local.set({
             terminated: true,
             linked: false,
             lastKnownIconState: 'error',
             ...(saved && saved.appLanguage ? { appLanguage: saved.appLanguage } : {}),
-            ...(saved && saved.fbAuth ? { fbAuth: saved.fbAuth } : {})
+            ...(saved && saved.fbAuth ? { fbAuth: saved.fbAuth } : {}),
+            ...(saved && Array.isArray(saved.debugLogs) ? { debugLogs: saved.debugLogs } : {})
         }).catch(() => {});
     });
     chrome.offscreen.hasDocument().then(async has => {
@@ -73,6 +98,7 @@ function applyDeviceStatusSnapshot(uuid, statusData, broadcastToPopup = true) {
         if (chrome.runtime.lastError || !data) return;
         if (data.lastLoggedStatus !== statusData.status) {
             console.log(`[OTP Sync] Status transition: ${data.lastLoggedStatus} -> ${statusData.status} (syncEnabled=${statusData.syncEnabled})`);
+            appendDebugLog('SYNC', `Status=${statusData.status || 'unknown'} sync=${statusData.syncEnabled !== false}`);
             chrome.storage.local.set({ lastLoggedStatus: statusData.status });
         }
     });
@@ -265,12 +291,14 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
         } else {
             try {
                 const response = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'ping-sse' });
-                if (!response || !response.alive) {
+                if (!response || !response.alive || !response.pulseFresh) {
+                    appendDebugLog('ALIVE', `Recovering SSE (alive=${Boolean(response && response.alive)}, pulse=${Boolean(response && response.pulseFresh)})`);
                     await startListening(data.uuid, data.aesKey, true);
                 } else {
                     await fetchOtpImmediately(data.uuid, data.aesKey);
                 }
             } catch (_) {
+                appendDebugLog('ALIVE', 'Offscreen ping failed; restarting SSE');
                 await startListening(data.uuid, data.aesKey, true);
             }
         }
@@ -365,7 +393,39 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!sender || sender.id !== chrome.runtime.id || !message || !message.action) return;
     const isFromTab = Boolean(sender.tab);
 
-    if (!isFromTab && message.action === "force_icon") {
+    if (!isFromTab && message.action === "get_auth_session") {
+        OtpSyncAuth.getFirebaseAuthSession(Boolean(message.forceRefresh))
+            .then((session) => sendResponse({ session }))
+            .catch((err) => sendResponse({ session: null, error: err ? err.message : 'auth_error' }));
+        return true;
+    } else if (!isFromTab && message.action === "save_auth_session" && message.session) {
+        chrome.storage.local.set({ fbAuth: message.session })
+            .then(() => sendResponse({ ok: true }))
+            .catch(() => sendResponse({ ok: false }));
+        return true;
+    } else if (!isFromTab && message.action === "get_sse_config") {
+        (async () => {
+            const data = await chrome.storage.local.get(['linked', 'terminated', 'uuid']);
+            const session = await OtpSyncAuth.getFirebaseAuthSession(false).catch(() => null);
+            sendResponse({
+                linked: Boolean(data && data.linked),
+                terminated: Boolean(data && data.terminated),
+                uuid: data && data.uuid ? data.uuid : null,
+                session
+            });
+        })().catch(() => sendResponse({ linked: false }));
+        return true;
+    } else if (!isFromTab && message.action === "append_debug_log" && message.msg) {
+        appendDebugLog(message.tag || 'EXT', message.msg);
+    } else if (!isFromTab && message.action === "clear_debug_logs") {
+        debugLogBuffer = [];
+        chrome.storage.local.set({ debugLogs: [], globalErrors: [] }, () => {
+            chrome.runtime.sendMessage({ action: "debug_log_updated" }).catch(() => {});
+            chrome.runtime.sendMessage({ action: "global_error_updated" }).catch(() => {});
+            sendResponse({ ok: true });
+        });
+        return true;
+    } else if (!isFromTab && message.action === "force_icon") {
         setToolbarIcon(message.state || 'error', true);
         if (message.state === 'active') {
             refreshLinkedIconAndState();
@@ -711,7 +771,16 @@ async function startListening(uuid, aesKeyBase64, force = false) {
                     });
                     await new Promise(resolve => setTimeout(resolve, 250));
                 }
-                chrome.runtime.sendMessage({ target: 'offscreen', type: 'start-sse', uuid }).catch(() => {});
+                const authSession = await OtpSyncAuth.getFirebaseAuthSession(false).catch(() => null);
+                const sseAck = await chrome.runtime.sendMessage({
+                    target: 'offscreen',
+                    type: 'start-sse',
+                    uuid,
+                    authSession
+                }).catch(() => null);
+                if (!sseAck || !sseAck.success) {
+                    appendDebugLog('SSE', 'Initial start-sse ack missing; offscreen will pull config');
+                }
             } finally {
                 offscreenSetupPromise = null;
             }
@@ -725,7 +794,8 @@ async function startListening(uuid, aesKeyBase64, force = false) {
         if (!e.message || !e.message.includes("single offscreen document")) {
             reportGlobalError("Failed to start SSE: " + e.message);
         } else {
-            chrome.runtime.sendMessage({ target: 'offscreen', type: 'start-sse', uuid }).catch(() => {});
+            const authSession = await OtpSyncAuth.getFirebaseAuthSession(false).catch(() => null);
+            chrome.runtime.sendMessage({ target: 'offscreen', type: 'start-sse', uuid, authSession }).catch(() => {});
         }
     }
 
@@ -892,6 +962,7 @@ async function copyToClipboard(text) {
 
 function reportGlobalError(msg) {
     if (!msg) return;
+    appendDebugLog('ERR', msg);
     chrome.storage.local.get(['globalErrors'], (data) => {
         if (chrome.runtime.lastError) return;
         const errors = (data && Array.isArray(data.globalErrors)) ? data.globalErrors : [];
@@ -963,27 +1034,39 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
         const toastDuration = calculateOtpDisplayDuration(otpCode, isResentDuplicate);
         const showUntil = now + toastDuration;
 
-        // 1. Dispatch clipboard + chime + in-page/desktop UI IMMEDIATELY in parallel (zero sequential waits!)
+        // 1. Copy OTP + chime immediately at 0ms
         copyToClipboard(otpCode);
 
-        chrome.windows.getLastFocused({ populate: true, windowTypes: ['normal'] }, (focusedWindow) => {
-            if (chrome.runtime.lastError || !focusedWindow) {
-                showDesktopNotification(otpCode, sender, isResentDuplicate);
-                return;
-            }
-            const isChromeFocused = focusedWindow.focused && (focusedWindow.state !== 'minimized');
-            const activeTab = focusedWindow.tabs ? focusedWindow.tabs.find(t => t.active) : null;
+        // 2. Mutual-exclusion UI routing: In-page toast ONLY when Chrome normal window is focused on a normal web tab;
+        //    otherwise show Chrome desktop notification ONLY (never both simultaneously).
+        let showedInPageNow = false;
+        try {
+            const windows = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] });
+            const focusedWindow = Array.isArray(windows)
+                ? (windows.find(w => w.focused && w.state !== 'minimized') || null)
+                : null;
+            const activeTab = focusedWindow && focusedWindow.tabs ? focusedWindow.tabs.find(t => t.active) : null;
             const activeUrl = activeTab ? (activeTab.url || activeTab.pendingUrl || '') : '';
-            const isNormalWebTab = activeTab && !isRestrictedUrl(activeUrl);
+            const isNormalWebTab = Boolean(activeTab && !isRestrictedUrl(activeUrl));
 
-            if (isChromeFocused && isNormalWebTab) {
-                deliverToastToTab(activeTab.id, otpCode, sender, toastDuration, showUntil, isResentDuplicate);
+            if (focusedWindow && isNormalWebTab) {
+                showedInPageNow = await deliverToastToTab(activeTab.id, otpCode, sender, toastDuration, showUntil, isResentDuplicate);
+                if (!showedInPageNow) {
+                    showDesktopNotification(otpCode, sender, isResentDuplicate);
+                    appendDebugLog('OTP', `Tab ${activeTab.id} injection blocked -> desktop notification`);
+                } else {
+                    appendDebugLog('OTP', `Delivered in-page toast (tab ${activeTab.id}, len=${otpCode.length}, dup=${isResentDuplicate})`);
+                }
             } else {
                 showDesktopNotification(otpCode, sender, isResentDuplicate);
+                appendDebugLog('OTP', `Desktop notification shown (focusedWin=${Boolean(focusedWindow)}, webTab=${isNormalWebTab})`);
             }
-        });
+        } catch (routeErr) {
+            showDesktopNotification(otpCode, sender, isResentDuplicate);
+            appendDebugLog('OTP', `Routing fallback -> desktop notification (${routeErr && routeErr.message ? routeErr.message : 'err'})`);
+        }
 
-        // 2. Persist recentDeliveredOtps, pendingToast, and otpHistory in ONE non-blocking batch write
+        // 3. Persist recentDeliveredOtps, pendingToast, and otpHistory in ONE batch write AFTER routing mode is known
         let history = Array.isArray(stored.otpHistory) ? [...stored.otpHistory] : [];
         const duplicateIndex = history.findIndex(h => h.otp === otpCode);
         if (duplicateIndex !== -1) history.splice(duplicateIndex, 1);
@@ -997,7 +1080,8 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
                 otp: otpCode,
                 sender: sender,
                 showUntil: showUntil,
-                isDuplicate: isResentDuplicate
+                isDuplicate: isResentDuplicate,
+                suppressedInPage: !showedInPageNow
             }
         }).catch(() => {});
 
@@ -1088,12 +1172,15 @@ if (typeof chrome !== 'undefined' && chrome.notifications && chrome.notification
 
 function isRestrictedUrl(url) {
     if (!url) return true;
-    return url.startsWith('chrome://') || 
-           url.startsWith('chrome-extension://') || 
-           url.startsWith('about:') || 
-           url.startsWith('edge://') ||
-           url.startsWith('devtools://') ||
-           url.startsWith('view-source:');
+    const lower = String(url).toLowerCase();
+    return lower.startsWith('chrome://') ||
+           lower.startsWith('chrome-extension://') ||
+           lower.startsWith('about:') ||
+           lower.startsWith('edge://') ||
+           lower.startsWith('devtools://') ||
+           lower.startsWith('view-source:') ||
+           lower.includes('://chromewebstore.google.com/') ||
+           lower.includes('://chrome.google.com/webstore');
 }
 
 async function getActiveWebTab() {
@@ -1135,6 +1222,7 @@ async function deliverToastToTab(tabId, otpCode, sender, toastDuration, showUnti
             showUntil: showUntil,
             isDuplicate: isDuplicate
         });
+        return true;
     } catch (_) {
         // Tab had disconnected content script — dynamically inject and re-deliver
         try {
@@ -1149,7 +1237,10 @@ async function deliverToastToTab(tabId, otpCode, sender, toastDuration, showUnti
                 showUntil: showUntil,
                 isDuplicate: isDuplicate
             });
-        } catch (_) {}
+            return true;
+        } catch (_) {
+            return false;
+        }
     }
 }
 

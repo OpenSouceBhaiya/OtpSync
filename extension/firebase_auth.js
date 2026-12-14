@@ -6,7 +6,67 @@
     const SIGNUP_URL = `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${FIREBASE_API_KEY}`;
     const REFRESH_URL = `https://securetoken.googleapis.com/v1/token?key=${FIREBASE_API_KEY}`;
 
+    const hasChromeStorage = typeof chrome !== 'undefined' && Boolean(chrome.storage && chrome.storage.local);
     let inFlightAuthPromise = null;
+    let memSession = null;
+
+    function logAuthDebug(msg) {
+        try {
+            if (!msg) return;
+            if (typeof global.__otpSyncAppendLog === 'function') {
+                global.__otpSyncAppendLog('AUTH', msg);
+            } else if (!hasChromeStorage && typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+                chrome.runtime.sendMessage({ target: 'background', action: 'append_debug_log', tag: 'AUTH', msg }).catch(() => {});
+            }
+        } catch (_) {}
+    }
+
+    function setMemorySession(session) {
+        if (session && session.uid && session.idToken) {
+            memSession = session;
+        }
+    }
+
+    async function readStoredSession() {
+        if (hasChromeStorage) {
+            const stored = await chrome.storage.local.get(['fbAuth']);
+            if (stored && stored.fbAuth) {
+                memSession = stored.fbAuth;
+                return stored.fbAuth;
+            }
+            return memSession;
+        }
+        // MV3 offscreen documents do not expose chrome.storage; pull canonical session from background SW
+        if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+            try {
+                const resp = await chrome.runtime.sendMessage({
+                    target: 'background',
+                    action: 'get_auth_session',
+                    forceRefresh: false
+                });
+                if (resp && resp.session && resp.session.idToken) {
+                    memSession = resp.session;
+                    return resp.session;
+                }
+            } catch (err) {
+                logAuthDebug('Offscreen session pull failed: ' + (err && err.message ? err.message : 'unknown'));
+            }
+        }
+        return memSession;
+    }
+
+    async function writeStoredSession(session) {
+        memSession = session;
+        if (hasChromeStorage) {
+            await chrome.storage.local.set({ fbAuth: session });
+        } else if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+            chrome.runtime.sendMessage({
+                target: 'background',
+                action: 'save_auth_session',
+                session
+            }).catch(() => {});
+        }
+    }
 
     function buildAuthedUrl(url, idToken) {
         if (!idToken) return url;
@@ -35,6 +95,7 @@
             body: JSON.stringify({ returnSecureToken: true })
         });
         if (!res.ok) {
+            logAuthDebug(`Anonymous sign-in HTTP ${res.status}`);
             throw new Error(`Anonymous sign-in failed (${res.status})`);
         }
         const data = await res.json();
@@ -48,7 +109,8 @@
             refreshToken: data.refreshToken || '',
             expiresAt: Date.now() + (Number.isFinite(expiresSec) ? expiresSec : 3600) * 1000
         };
-        await chrome.storage.local.set({ fbAuth: session });
+        await writeStoredSession(session);
+        logAuthDebug(`Signed in anonymously (${session.uid.slice(0, 6)}…)`);
         return session;
     }
 
@@ -65,6 +127,7 @@
                 const errBody = await res.json();
                 errorCode = (errBody && errBody.error && errBody.error.message) ? String(errBody.error.message) : '';
             } catch (_) {}
+            logAuthDebug(`Token refresh HTTP ${res.status} ${errorCode}`);
             const err = new Error(`Token refresh failed (${res.status}${errorCode ? ': ' + errorCode : ''})`);
             err.permanent = res.status === 400 && (
                 errorCode.includes('INVALID_REFRESH_TOKEN') ||
@@ -85,7 +148,7 @@
             refreshToken: data.refresh_token || refreshToken,
             expiresAt: Date.now() + (Number.isFinite(expiresSec) ? expiresSec : 3600) * 1000
         };
-        await chrome.storage.local.set({ fbAuth: session });
+        await writeStoredSession(session);
         return session;
     }
 
@@ -95,8 +158,21 @@
         }
         const run = (async () => {
             try {
-                const stored = await chrome.storage.local.get(['fbAuth']);
-                const existing = stored ? stored.fbAuth : null;
+                if (!hasChromeStorage && forceRefresh && typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+                    try {
+                        const resp = await chrome.runtime.sendMessage({
+                            target: 'background',
+                            action: 'get_auth_session',
+                            forceRefresh: true
+                        });
+                        if (resp && resp.session && resp.session.idToken) {
+                            memSession = resp.session;
+                            return resp.session;
+                        }
+                    } catch (_) {}
+                }
+
+                const existing = await readStoredSession();
                 const now = Date.now();
                 if (
                     existing &&
@@ -105,6 +181,9 @@
                     !forceRefresh &&
                     now < (existing.expiresAt || 0) - 300_000
                 ) {
+                    return existing;
+                }
+                if (!hasChromeStorage && existing && existing.uid && existing.idToken && !forceRefresh && now < (existing.expiresAt || 0)) {
                     return existing;
                 }
                 if (existing && existing.refreshToken) {
@@ -124,6 +203,10 @@
                 }
                 if (existing && existing.uid && existing.idToken) {
                     return existing;
+                }
+                if (!hasChromeStorage) {
+                    // Wait for background SW to mint/provide canonical anonymous UID rather than minting a mismatched UID
+                    throw new Error('Offscreen waiting for canonical auth session from background');
                 }
                 return await signInAnonymously();
             } finally {
@@ -157,6 +240,7 @@
 
     global.OtpSyncAuth = {
         getFirebaseAuthSession,
+        setMemorySession,
         authFetch,
         buildAuthedUrl
     };
