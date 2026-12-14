@@ -191,79 +191,13 @@ function renderOtpHistory(force = false) {
     });
 }
 
-// ─── Connectivity & Shared Debug Log ─────────────────────────────────────────
-function formatLogClock(ts) {
-    try {
-        const d = new Date(ts || Date.now());
-        return d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    } catch (_) {
-        return '--:--:--';
-    }
+// ─── Connectivity Event Logger ────────────────────────────────────────────────
+function logDebug() {
+    // Debug logging disabled in production
 }
-
-function logDebug(msg, tag = 'POPUP') {
-    if (!msg) return;
-    chrome.runtime.sendMessage({ action: 'append_debug_log', tag, msg }).catch(() => {});
-}
-
-let cachedMergedDebugLines = [];
 
 function updateGlobalErrors() {
-    const listEl = document.getElementById('debug-log-list');
-    const countEl = document.getElementById('debug-log-count');
-    const liveDotEl = document.getElementById('debug-live-dot');
-    if (!listEl) return;
-
-    chrome.storage.local.get(['debugLogs', 'globalErrors'], (data) => {
-        if (chrome.runtime.lastError || !data) return;
-        const debugLogs = Array.isArray(data.debugLogs) ? data.debugLogs : [];
-        const errors = Array.isArray(data.globalErrors) ? data.globalErrors.map(e => ({
-            tag: 'ERR',
-            msg: e && e.msg ? e.msg : String(e || ''),
-            time: e && e.time ? e.time : 0
-        })) : [];
-
-        const merged = [...debugLogs, ...errors]
-            .filter(item => item && item.msg)
-            .sort((a, b) => (b.time || 0) - (a.time || 0))
-            .slice(0, 80);
-
-        cachedMergedDebugLines = merged;
-        if (countEl) countEl.textContent = String(merged.length);
-        if (liveDotEl) {
-            const hasErr = errors.length > 0;
-            liveDotEl.classList.toggle('error', hasErr);
-        }
-
-        if (merged.length === 0) {
-            listEl.innerHTML = '<div class="debug-log-empty">No events captured yet.</div>';
-            return;
-        }
-
-        listEl.innerHTML = '';
-        merged.forEach((entry) => {
-            const row = document.createElement('div');
-            row.className = 'debug-log-entry';
-
-            const timeSpan = document.createElement('span');
-            timeSpan.className = 'debug-entry-time';
-            timeSpan.textContent = formatLogClock(entry.time);
-
-            const tag = String(entry.tag || 'EXT').toUpperCase();
-            const tagSpan = document.createElement('span');
-            tagSpan.className = 'debug-entry-tag' + (tag === 'ERR' || tag === 'UNLINK' ? ' err' : '');
-            tagSpan.textContent = `[${tag}]`;
-
-            const msgSpan = document.createElement('span');
-            msgSpan.className = 'debug-entry-msg';
-            msgSpan.textContent = entry.msg;
-
-            row.appendChild(timeSpan);
-            row.appendChild(tagSpan);
-            row.appendChild(msgSpan);
-            listEl.appendChild(row);
-        });
-    });
+    // Debug log UI disabled
 }
 
 // ─── Device Name Detection ────────────────────────────────────────────────────
@@ -441,69 +375,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         waveBtn.addEventListener('click', playWave);
     }
 
-    // Wire up Bottom Debug Log panel controls
-    const copyDebugBtn = document.getElementById('copy-debug-log-btn');
-    const clearDebugBtn = document.getElementById('clear-debug-log-btn');
-    const toggleDebugBtn = document.getElementById('toggle-debug-log-btn');
-    const debugLogBody = document.getElementById('debug-log-body');
-
-    if (toggleDebugBtn && debugLogBody) {
-        toggleDebugBtn.addEventListener('click', () => {
-            const collapsed = debugLogBody.classList.toggle('collapsed');
-            toggleDebugBtn.textContent = collapsed ? '▸' : '▾';
-            toggleDebugBtn.setAttribute('aria-expanded', String(!collapsed));
-        });
-    }
-
-    if (clearDebugBtn) {
-        clearDebugBtn.addEventListener('click', () => {
-            chrome.runtime.sendMessage({ action: 'clear_debug_logs' }).catch(() => {});
-            updateGlobalErrors();
-        });
-    }
-
-    if (copyDebugBtn) {
-        copyDebugBtn.addEventListener('click', async () => {
-            const state = await chrome.storage.local.get(['linked', 'terminated', 'uuid', 'fbAuth', 'lastKnownIconState']).catch(() => ({}));
-            const ping = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'ping-sse' }).catch(() => null);
-            const uuidMasked = state && state.uuid ? `...${String(state.uuid).slice(-6)}` : 'none';
-            const uidMasked = state && state.fbAuth && state.fbAuth.uid ? `${String(state.fbAuth.uid).slice(0, 6)}...` : 'none';
-            const header = [
-                '=== OTP Sync Extension Debug Log ===',
-                `Time: ${new Date().toISOString()}`,
-                `Linked: ${Boolean(state && state.linked)} | Terminated: ${Boolean(state && state.terminated)} | Online: ${navigator.onLine}`,
-                `Icon: ${(state && state.lastKnownIconState) || 'none'} | Status: ${window.currentDeviceStatus || 'unknown'}`,
-                `UUID: ${uuidMasked} | AuthUID: ${uidMasked}`,
-                `Offscreen SSE: alive=${Boolean(ping && ping.alive)} otp=${Boolean(ping && ping.otpAlive)} dev=${Boolean(ping && ping.deviceAlive)} pulse=${Boolean(ping && ping.pulseFresh)}`,
-                '--- Events ---'
-            ];
-            const lines = cachedMergedDebugLines.length > 0
-                ? cachedMergedDebugLines.map(e => `${formatLogClock(e.time)} [${String(e.tag || 'EXT').toUpperCase()}] ${e.msg}`)
-                : ['(no events logged)'];
-            const fullText = [...header, ...lines].join('\n');
-
-            try {
-                await navigator.clipboard.writeText(fullText);
-            } catch (_) {
-                const ta = document.createElement('textarea');
-                ta.value = fullText;
-                document.body.appendChild(ta);
-                ta.select();
-                document.execCommand('copy');
-                document.body.removeChild(ta);
-            }
-            const origLabel = copyDebugBtn.textContent;
-            copyDebugBtn.textContent = 'Copied!';
-            setTimeout(() => { copyDebugBtn.textContent = origLabel; }, 1400);
-        });
-    }
-
-    chrome.storage.onChanged.addListener((changes, area) => {
-        if (area === 'local' && (changes.debugLogs || changes.globalErrors)) {
-            updateGlobalErrors();
-        }
-    });
-
     // Listen for real-time messages from background
     chrome.runtime.onMessage.addListener((message) => {
         if (message.action === "device_terminated") {
@@ -512,7 +383,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             applyStatusData(message.statusData, true);
         } else if (message.action === "otp_received") {
             renderOtpHistory(true);
-        } else if (message.action === "global_error_updated" || message.action === "debug_log_updated") {
+        } else if (message.action === "global_error_updated") {
             updateGlobalErrors();
         }
     });

@@ -10,17 +10,6 @@
     let inFlightAuthPromise = null;
     let memSession = null;
 
-    function logAuthDebug(msg) {
-        try {
-            if (!msg) return;
-            if (typeof global.__otpSyncAppendLog === 'function') {
-                global.__otpSyncAppendLog('AUTH', msg);
-            } else if (!hasChromeStorage && typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-                chrome.runtime.sendMessage({ target: 'background', action: 'append_debug_log', tag: 'AUTH', msg }).catch(() => {});
-            }
-        } catch (_) {}
-    }
-
     function setMemorySession(session) {
         if (session && session.uid && session.idToken) {
             memSession = session;
@@ -48,9 +37,7 @@
                     memSession = resp.session;
                     return resp.session;
                 }
-            } catch (err) {
-                logAuthDebug('Offscreen session pull failed: ' + (err && err.message ? err.message : 'unknown'));
-            }
+            } catch (_) {}
         }
         return memSession;
     }
@@ -95,7 +82,6 @@
             body: JSON.stringify({ returnSecureToken: true })
         });
         if (!res.ok) {
-            logAuthDebug(`Anonymous sign-in HTTP ${res.status}`);
             throw new Error(`Anonymous sign-in failed (${res.status})`);
         }
         const data = await res.json();
@@ -110,7 +96,6 @@
             expiresAt: Date.now() + (Number.isFinite(expiresSec) ? expiresSec : 3600) * 1000
         };
         await writeStoredSession(session);
-        logAuthDebug(`Signed in anonymously (${session.uid.slice(0, 6)}…)`);
         return session;
     }
 
@@ -127,7 +112,6 @@
                 const errBody = await res.json();
                 errorCode = (errBody && errBody.error && errBody.error.message) ? String(errBody.error.message) : '';
             } catch (_) {}
-            logAuthDebug(`Token refresh HTTP ${res.status} ${errorCode}`);
             const err = new Error(`Token refresh failed (${res.status}${errorCode ? ': ' + errorCode : ''})`);
             err.permanent = res.status === 400 && (
                 errorCode.includes('INVALID_REFRESH_TOKEN') ||

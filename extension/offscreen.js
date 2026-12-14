@@ -43,13 +43,6 @@ function applySseMutation(baseObj, pathStr, data) {
 
 let lastPulseOkMs = 0;
 let pulseInFlight = false;
-let pulseFailLogged = false;
-
-function logOffscreen(tag, msg) {
-    try {
-        chrome.runtime.sendMessage({ target: 'background', action: 'append_debug_log', tag, msg }).catch(() => {});
-    } catch (_) {}
-}
 
 let pulseFn = null;
 let setupOtpFn = null;
@@ -67,10 +60,6 @@ function startHeartbeatLoop(uuid) {
         try {
             const session = await OtpSyncAuth.getFirebaseAuthSession().catch(() => null);
             if (!session || !session.idToken) {
-                if (!pulseFailLogged) {
-                    pulseFailLogged = true;
-                    logOffscreen('HEARTBEAT', 'No auth session in offscreen yet; waiting for background');
-                }
                 return;
             }
             currentIdToken = session.idToken;
@@ -88,24 +77,9 @@ function startHeartbeatLoop(uuid) {
                 body: JSON.stringify(bodyObj)
             });
             if (res && res.ok) {
-                const wasFirst = lastPulseOkMs === 0;
                 lastPulseOkMs = Date.now();
-                pulseFailLogged = false;
-                if (wasFirst || markActive) {
-                    logOffscreen('HEARTBEAT', `Pulse OK (HTTP ${res.status})`);
-                }
-            } else {
-                const code = res ? res.status : 'no-res';
-                if (!pulseFailLogged) {
-                    pulseFailLogged = true;
-                    logOffscreen('HEARTBEAT', `Pulse failed HTTP ${code}`);
-                }
             }
-        } catch (err) {
-            if (!pulseFailLogged) {
-                pulseFailLogged = true;
-                logOffscreen('HEARTBEAT', `Pulse error: ${err && err.message ? err.message : 'unknown'}`);
-            }
+        } catch (_) {
         } finally {
             pulseInFlight = false;
         }
@@ -284,7 +258,6 @@ window.addEventListener('online', () => {
     notifyBg('online_check');
 });
 window.addEventListener('offline', () => {
-    logOffscreen('NET', 'Browser offline detected');
     notifyBg('offline_detected');
 });
 
@@ -314,7 +287,6 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
     currentUuid = uuid;
     latestDeviceState = null;
     lastPulseOkMs = 0;
-    pulseFailLogged = false;
     if (otpReconnectTimer) { clearTimeout(otpReconnectTimer); otpReconnectTimer = null; }
     if (deviceReconnectTimer) { clearTimeout(deviceReconnectTimer); deviceReconnectTimer = null; }
 
@@ -339,17 +311,13 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
         otpSse = new EventSource(OtpSyncAuth.buildAuthedUrl(otpBaseUrl, session.idToken));
         lastOtpSseActivityMs = Date.now();
         const touchOtpSse = () => { lastOtpSseActivityMs = Date.now(); };
-        otpSse.onopen = () => {
-            touchOtpSse();
-            logOffscreen('SSE-OTP', 'Stream connected');
-        };
+        otpSse.onopen = touchOtpSse;
         otpSse.addEventListener('keep-alive', touchOtpSse);
         otpSse.addEventListener('put', (e) => {
             touchOtpSse();
             try {
                 const parsed = JSON.parse(e.data);
                 if (parsed && parsed.data && parsed.data.iv && parsed.data.data) {
-                    logOffscreen('SSE-OTP', 'Encrypted OTP event received');
                     notifyBg('sse_otp', { otpPayload: parsed.data });
                 }
             } catch (_) {}
@@ -359,20 +327,17 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
             try {
                 const parsed = JSON.parse(e.data);
                 if (parsed && parsed.data && (parsed.data.iv || parsed.data.data)) {
-                    logOffscreen('SSE-OTP', 'Encrypted OTP patch received');
                     notifyBg('sse_otp', { otpPayload: parsed.data });
                 }
             } catch (_) {}
         });
         otpSse.addEventListener('auth_revoked', () => {
-            logOffscreen('SSE-OTP', 'Auth revoked, refreshing token');
             try { otpSse.close(); } catch (_) {}
             otpSse = null;
             if (!otpReconnectTimer) otpReconnectTimer = setTimeout(() => setupOtp(true), 400);
         });
         otpSse.onerror = () => {
             if (otpSse && otpSse.readyState === EventSource.CLOSED) {
-                logOffscreen('SSE-OTP', 'Stream closed, reconnecting');
                 try { otpSse.close(); } catch(_) {}
                 otpSse = null;
                 if (!otpReconnectTimer) {
@@ -400,10 +365,7 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
         deviceSse = new EventSource(OtpSyncAuth.buildAuthedUrl(deviceBaseUrl, session.idToken));
         lastDeviceSseActivityMs = Date.now();
         const touchDeviceSse = () => { lastDeviceSseActivityMs = Date.now(); };
-        deviceSse.onopen = () => {
-            touchDeviceSse();
-            logOffscreen('SSE-DEV', 'Device stream connected');
-        };
+        deviceSse.onopen = touchDeviceSse;
         deviceSse.addEventListener('keep-alive', touchDeviceSse);
 
         const handleDeviceSseEvent = (eventType, rawData, isInitialPut = false) => {
@@ -418,7 +380,6 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
                 if (!isInitialPut && ((path === '/livePeep' && payload != null) ||
                     (path === '/' && payload && typeof payload === 'object' && payload.livePeep) ||
                     (parsed && parsed.livePeep))) {
-                    logOffscreen('SSE-DEV', 'livePeep ping -> sending livePong');
                     OtpSyncAuth.authFetch(deviceBaseUrl, {
                         method: 'PATCH',
                         timeoutMs: 4000,
@@ -470,14 +431,12 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
             handleDeviceSseEvent('patch', e.data, false);
         });
         deviceSse.addEventListener('auth_revoked', () => {
-            logOffscreen('SSE-DEV', 'Auth revoked, refreshing token');
             try { deviceSse.close(); } catch (_) {}
             deviceSse = null;
             if (!deviceReconnectTimer) deviceReconnectTimer = setTimeout(() => setupDevice(true), 400);
         });
         deviceSse.onerror = () => {
             if (deviceSse && deviceSse.readyState === EventSource.CLOSED) {
-                logOffscreen('SSE-DEV', 'Stream closed, reconnecting');
                 try { deviceSse.close(); } catch(_) {}
                 deviceSse = null;
                 if (!deviceReconnectTimer) {
@@ -525,7 +484,6 @@ setTimeout(async () => {
     try {
         const cfg = await chrome.runtime.sendMessage({ target: 'background', action: 'get_sse_config' });
         if (cfg && cfg.linked && !cfg.terminated && cfg.uuid) {
-            logOffscreen('BOOT', 'Offscreen self-started SSE via config pull');
             startSseStreams(cfg.uuid, cfg.session || null, false);
         }
     } catch (_) {}
