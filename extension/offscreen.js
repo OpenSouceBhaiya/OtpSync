@@ -8,7 +8,11 @@ let otpReconnectTimer = null;
 let deviceReconnectTimer = null;
 let suppressUnloadInactive = false;
 let latestDeviceState = null;
-let lastSseActivityMs = 0;
+let lastOtpSseActivityMs = 0;
+let lastDeviceSseActivityMs = 0;
+let sseWatchdogInterval = null;
+let bgPort = null;
+let bgPortPingInterval = null;
 
 function applySseMutation(baseObj, pathStr, data) {
     const cleanPath = (pathStr || '/').replace(/^\/+/, '');
@@ -73,11 +77,25 @@ function startHeartbeatLoop(uuid) {
     heartbeatInterval = setInterval(() => pulse(false), 2500); // Fast 2.5s server-timestamped heartbeat with 8s Android TTL
 }
 
-// Lightweight keepalive port to background SW
+// Persistent keepalive port + 20s ping keeps background SW warm so OTP events fire with 0ms cold-start delay
 function connectBgPort() {
     try {
-        const port = chrome.runtime.connect({ name: 'offscreen-sse' });
-        port.onDisconnect.addListener(() => {
+        if (bgPortPingInterval) {
+            clearInterval(bgPortPingInterval);
+            bgPortPingInterval = null;
+        }
+        bgPort = chrome.runtime.connect({ name: 'offscreen-sse' });
+        bgPortPingInterval = setInterval(() => {
+            try {
+                if (bgPort) bgPort.postMessage({ type: 'keepalive-ping' });
+            } catch (_) {}
+        }, 20000);
+        bgPort.onDisconnect.addListener(() => {
+            bgPort = null;
+            if (bgPortPingInterval) {
+                clearInterval(bgPortPingInterval);
+                bgPortPingInterval = null;
+            }
             setTimeout(connectBgPort, 1000);
         });
     } catch (_) {}
@@ -117,10 +135,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (message.type === 'ping-sse') {
+        const now = Date.now();
         const otpAlive = Boolean(otpSse && otpSse.readyState === EventSource.OPEN);
         const deviceAlive = Boolean(deviceSse && deviceSse.readyState === EventSource.OPEN);
-        const freshKeepAlive = lastSseActivityMs > 0 && (Date.now() - lastSseActivityMs) < 48000;
-        sendResponse({ alive: otpAlive && deviceAlive && freshKeepAlive });
+        const otpFresh = lastOtpSseActivityMs > 0 && (now - lastOtpSseActivityMs) < 48000;
+        const deviceFresh = lastDeviceSseActivityMs > 0 && (now - lastDeviceSseActivityMs) < 48000;
+        sendResponse({ alive: otpAlive && deviceAlive && otpFresh && deviceFresh });
         return true;
     }
 
@@ -132,10 +152,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         // Reuse existing healthy SSE connections for same UUID to avoid dropping events on SW wakeup
-        const alreadyHealthy = currentUuid === uuid &&
-            otpSse && otpSse.readyState === EventSource.OPEN &&
-            deviceSse && deviceSse.readyState === EventSource.OPEN &&
-            (lastSseActivityMs === 0 || (Date.now() - lastSseActivityMs) < 45000);
+        const now = Date.now();
+        const otpHealthy = otpSse && otpSse.readyState === EventSource.OPEN &&
+            (lastOtpSseActivityMs === 0 || (now - lastOtpSseActivityMs) < 45000);
+        const deviceHealthy = deviceSse && deviceSse.readyState === EventSource.OPEN &&
+            (lastDeviceSseActivityMs === 0 || (now - lastDeviceSseActivityMs) < 45000);
+        const alreadyHealthy = currentUuid === uuid && otpHealthy && deviceHealthy;
         if (alreadyHealthy && !message.forceReconnect) {
             if (latestDeviceState) {
                 notifyBg('sse_device', { statusData: latestDeviceState });
@@ -168,12 +190,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             }
             currentIdToken = session.idToken;
             otpSse = new EventSource(OtpSyncAuth.buildAuthedUrl(otpBaseUrl, session.idToken));
-            lastSseActivityMs = Date.now();
-            const touchSse = () => { lastSseActivityMs = Date.now(); };
-            otpSse.onopen = touchSse;
-            otpSse.addEventListener('keep-alive', touchSse);
+            lastOtpSseActivityMs = Date.now();
+            const touchOtpSse = () => { lastOtpSseActivityMs = Date.now(); };
+            otpSse.onopen = touchOtpSse;
+            otpSse.addEventListener('keep-alive', touchOtpSse);
             otpSse.addEventListener('put', (e) => {
-                touchSse();
+                touchOtpSse();
                 try {
                     const parsed = JSON.parse(e.data);
                     if (parsed && parsed.data && parsed.data.iv && parsed.data.data) {
@@ -182,7 +204,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 } catch (_) {}
             });
             otpSse.addEventListener('patch', (e) => {
-                touchSse();
+                touchOtpSse();
                 try {
                     const parsed = JSON.parse(e.data);
                     if (parsed && parsed.data && (parsed.data.iv || parsed.data.data)) {
@@ -222,8 +244,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             }
             currentIdToken = session.idToken;
             deviceSse = new EventSource(OtpSyncAuth.buildAuthedUrl(deviceBaseUrl, session.idToken));
-            lastSseActivityMs = Date.now();
-            const touchDeviceSse = () => { lastSseActivityMs = Date.now(); };
+            lastDeviceSseActivityMs = Date.now();
+            const touchDeviceSse = () => { lastDeviceSseActivityMs = Date.now(); };
             deviceSse.onopen = touchDeviceSse;
             deviceSse.addEventListener('keep-alive', touchDeviceSse);
 
@@ -236,9 +258,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     const path = parsed && parsed.path ? parsed.path : '/';
                     const payload = parsed ? parsed.data : undefined;
 
-                    if ((path === '/livePeep' && payload != null) ||
+                    if (!isInitialPut && ((path === '/livePeep' && payload != null) ||
                         (path === '/' && payload && typeof payload === 'object' && payload.livePeep) ||
-                        (parsed && parsed.livePeep)) {
+                        (parsed && parsed.livePeep))) {
                         OtpSyncAuth.authFetch(deviceBaseUrl, {
                             method: 'PATCH',
                             timeoutMs: 4000,
@@ -310,6 +332,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         setupOtp(false);
         setupDevice(false);
         startHeartbeatLoop(uuid);
+        if (sseWatchdogInterval) clearInterval(sseWatchdogInterval);
+        sseWatchdogInterval = setInterval(() => {
+            if (currentUuid !== uuid) return;
+            const nowMs = Date.now();
+            if (!otpSse || otpSse.readyState === EventSource.CLOSED ||
+                (lastOtpSseActivityMs > 0 && (nowMs - lastOtpSseActivityMs) > 45000)) {
+                setupOtp(false);
+            }
+            if (!deviceSse || deviceSse.readyState === EventSource.CLOSED ||
+                (lastDeviceSseActivityMs > 0 && (nowMs - lastDeviceSseActivityMs) > 45000)) {
+                setupDevice(false);
+            }
+        }, 20000);
         if (tokenRefreshInterval) clearInterval(tokenRefreshInterval);
         tokenRefreshInterval = setInterval(async () => {
             if (currentUuid !== uuid) return;

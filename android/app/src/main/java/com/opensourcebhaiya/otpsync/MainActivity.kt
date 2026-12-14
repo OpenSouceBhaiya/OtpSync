@@ -440,11 +440,12 @@ class MainActivity : FragmentActivity() {
 
     private fun showNativeCrashDialog(crashLog: String, crashPrefs: android.content.SharedPreferences) {
         try {
+            val boundedCrash = if (crashLog.length > 12_000) crashLog.take(12_000) + "\n...[truncated]" else crashLog
             val scrollView = android.widget.ScrollView(this).apply {
                 setPadding(40, 20, 40, 20)
             }
             val textView = android.widget.TextView(this).apply {
-                text = crashLog
+                text = boundedCrash
                 setTextIsSelectable(true)
                 textSize = 12f
                 setTextColor(android.graphics.Color.LTGRAY)
@@ -460,10 +461,10 @@ class MainActivity : FragmentActivity() {
                 .setCancelable(false)
                 .setPositiveButton("Report to Developer") { _, _ ->
                     val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Crash Log", crashLog))
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Crash Log", boundedCrash))
                     
                     val subject = "Crash Report: OTP Sync Android"
-                    val body = "Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})\n\nCrash Log:\n$crashLog"
+                    val body = "Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})\n\nCrash Log:\n$boundedCrash"
                     val uriText = "mailto:bug-report@opensourcebhaiya.com?" +
                         "subject=" + android.net.Uri.encode(subject) +
                         "&body=" + android.net.Uri.encode(body)

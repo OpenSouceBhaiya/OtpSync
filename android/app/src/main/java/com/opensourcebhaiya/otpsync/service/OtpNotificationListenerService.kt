@@ -145,7 +145,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
 
     private fun checkLatestSmsInbox() {
         if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             querySmsInboxForOtp("sms_observer")
         }
     }
@@ -203,13 +203,17 @@ class OtpNotificationListenerService : NotificationListenerService() {
             return
         }
 
+        val compatMessagingStyle = try {
+            androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(sbn.notification)
+        } catch (_: Exception) { null }
+
         val conversationTitle = extras.getCharSequence("android.conversationTitle")?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
-            ?: try { androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(sbn.notification)?.conversationTitle?.toString() } catch (_: Exception) { null }
-            ?: try { androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(sbn.notification)?.messages?.lastOrNull()?.person?.name?.toString() } catch (_: Exception) { null }
+            ?: compatMessagingStyle?.conversationTitle?.toString()
+            ?: compatMessagingStyle?.messages?.lastOrNull()?.person?.name?.toString()
             ?: ""
         
-        val messagingTexts = extractMessagingTexts(sbn.notification)
+        val messagingTexts = extractMessagingTexts(sbn.notification, compatMessagingStyle)
         val textLinesList = extractTextLines(extras)
 
         val allTextBuilder = StringBuilder()
@@ -587,7 +591,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
         val defaultExpiry = System.currentTimeMillis() + 10 * 60 * 1000L
         val validExpiry = extractedOtp.expiresAt?.takeIf { it > System.currentTimeMillis() + 30_000L } ?: defaultExpiry
 
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             val powerManager = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
             val wakeLock = try {
                 powerManager?.newWakeLock(
@@ -599,12 +603,12 @@ class OtpNotificationListenerService : NotificationListenerService() {
                 }
             } catch (_: Exception) { null }
             try {
-                // Fire Firebase cloud broadcast IMMEDIATELY in parallel with Room/SQLCipher init so PC gets OTP in milliseconds!
+                // Fire Firebase cloud broadcast IMMEDIATELY in parallel on IO dispatcher before SQLCipher init so PC gets OTP in milliseconds!
                 val firebaseManager = (applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
                     ?: com.opensourcebhaiya.otpsync.data.FirebaseManager()
                 val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(this@OtpNotificationListenerService)
                 val keys = settingsManager.getAllLinkedDeviceKeys()
-                val broadcastDeferred = async {
+                val broadcastDeferred = async(Dispatchers.IO) {
                     if (keys.isEmpty()) emptyList()
                     else firebaseManager.broadcastOtp(
                         otpCode = otpCode,
@@ -738,12 +742,16 @@ class OtpNotificationListenerService : NotificationListenerService() {
         return null
     }
 
-    private fun extractMessagingTexts(notification: Notification): List<String> {
+    private fun extractMessagingTexts(
+        notification: Notification,
+        preExtractedCompat: androidx.core.app.NotificationCompat.MessagingStyle? = null
+    ): List<String> {
         val list = mutableListOf<String>()
 
-        // 1. AndroidX NotificationCompat.MessagingStyle
+        // 1. AndroidX NotificationCompat.MessagingStyle (reuses pre-extracted instance when available)
         try {
-            val compatStyle = androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+            val compatStyle = preExtractedCompat
+                ?: androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
             if (compatStyle != null) {
                 for (msg in compatStyle.messages) {
                     val t = msg.text?.toString()

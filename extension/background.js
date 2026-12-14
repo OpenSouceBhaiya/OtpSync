@@ -18,6 +18,8 @@ let currentIconState = 'none';
 let currentUuid = null;
 let offscreenSetupPromise = null;
 let pendingOtpRefetch = false;
+let cachedCryptoKeyB64 = null;
+let cachedCryptoKey = null;
 const handledCipherSignatures = new Map(); // cipherSig -> timestampMs
 const UUID_SAFE_REGEX = /^[a-zA-Z0-9_-]{10,64}$/;
 const activeLoginFrames = new Map(); // tabId -> Set of frameIds
@@ -301,7 +303,6 @@ chrome.runtime.onInstalled.addListener(() => {
         }
     });
 });
-injectIntoAllTabs();
 
 chrome.runtime.onStartup.addListener(() => {
     chrome.storage.local.get(['linked', 'uuid', 'aesKey', 'terminated'], async (data) => {
@@ -354,6 +355,7 @@ try {
 // Accept persistent keepalive port from offscreen document cleanly
 chrome.runtime.onConnect.addListener((port) => {
     if (port && port.name === 'offscreen-sse') {
+        port.onMessage.addListener(() => {});
         port.onDisconnect.addListener(() => {});
     }
 });
@@ -670,13 +672,7 @@ async function startListening(uuid, aesKeyBase64, force = false) {
 
     let cryptoKey;
     try {
-        const normalizedKeyB64 = String(aesKeyBase64 || '').trim().replace(/-/g, '+').replace(/_/g, '/');
-        const rawKey = Uint8Array.from(atob(normalizedKeyB64), c => c.charCodeAt(0));
-        cryptoKey = await crypto.subtle.importKey(
-            'raw', rawKey,
-            { name: 'AES-GCM', length: 256 },
-            false, ['decrypt']
-        );
+        cryptoKey = await getCachedCryptoKey(aesKeyBase64);
     } catch (e) {
         reportGlobalError("Invalid encryption key; please re-link this PC.");
         setToolbarIcon('error', true);
@@ -690,6 +686,7 @@ async function startListening(uuid, aesKeyBase64, force = false) {
         }
     }
 
+    let reusedExistingDoc = false;
     // Serialize offscreen creation/teardown via singleton promise to avoid race errors
     const ensureOffscreenAndStartSse = async () => {
         if (offscreenSetupPromise) {
@@ -699,6 +696,7 @@ async function startListening(uuid, aesKeyBase64, force = false) {
         offscreenSetupPromise = (async () => {
             try {
                 const hasDoc = await chrome.offscreen.hasDocument();
+                reusedExistingDoc = !force && hasDoc;
                 if (force || !hasDoc) {
                     if (hasDoc) {
                         await chrome.runtime.sendMessage({ target: 'offscreen', type: 'suppress-unload-inactive' }).catch(() => {});
@@ -775,12 +773,61 @@ async function startListening(uuid, aesKeyBase64, force = false) {
         }
     };
 
-    pollLoop();
+    if (reusedExistingDoc) {
+        // Offscreen SSE already running — defer fallback REST poll slightly so wakeup doesn't contend with live SSE OTPs
+        pollTimerId = setTimeout(pollLoop, 1500);
+    } else {
+        pollLoop();
+    }
+}
+
+async function getCachedCryptoKey(aesKeyBase64) {
+    const normalizedKeyB64 = String(aesKeyBase64 || '').trim().replace(/-/g, '+').replace(/_/g, '/');
+    if (cachedCryptoKey && cachedCryptoKeyB64 === normalizedKeyB64) {
+        return cachedCryptoKey;
+    }
+    const rawKey = Uint8Array.from(atob(normalizedKeyB64), c => c.charCodeAt(0));
+    const key = await crypto.subtle.importKey(
+        'raw', rawKey,
+        { name: 'AES-GCM', length: 256 },
+        false, ['decrypt']
+    );
+    cachedCryptoKeyB64 = normalizedKeyB64;
+    cachedCryptoKey = key;
+    return key;
 }
 
 let isFetchingOtp = false;
 
 async function fetchOtpImmediately(uuid, aesKeyBase64, providedCryptoKey = null, directOtpData = null) {
+    const hasDirectPayload = Boolean(directOtpData && directOtpData.iv && directOtpData.data);
+    const dbBaseUrl = `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app`;
+    const otpsUrl = `${dbBaseUrl}/otps/${uuid}.json`;
+
+    if (hasDirectPayload) {
+        const sig = directOtpData.iv + directOtpData.data;
+        const now = Date.now();
+        for (const [k, ts] of handledCipherSignatures.entries()) {
+            if (now - ts > 600_000) handledCipherSignatures.delete(k);
+        }
+        if (handledCipherSignatures.has(sig) || (sig === lastHandledOtp && (now - lastHandledTime) < 600_000)) {
+            OtpSyncAuth.authFetch(otpsUrl, { method: 'DELETE', timeoutMs: 4000 }).catch(() => {});
+            return;
+        }
+        handledCipherSignatures.set(sig, now);
+        lastHandledOtp = sig;
+        lastHandledTime = now;
+
+        try {
+            const cryptoKey = providedCryptoKey || await getCachedCryptoKey(aesKeyBase64);
+            await handleEncryptedOtp(directOtpData.iv, directOtpData.data, cryptoKey);
+            OtpSyncAuth.authFetch(otpsUrl, { method: 'DELETE', timeoutMs: 5000 }).catch(() => {});
+        } catch (e) {
+            // Fall through silently
+        }
+        return;
+    }
+
     if (isFetchingOtp) {
         pendingOtpRefetch = true;
         return;
@@ -790,24 +837,11 @@ async function fetchOtpImmediately(uuid, aesKeyBase64, providedCryptoKey = null,
     try {
         const local = await chrome.storage.local.get(['linked', 'terminated']);
         if (!local || !local.linked || local.terminated) return;
-        
-        const normalizedKeyB64 = String(aesKeyBase64 || '').trim().replace(/-/g, '+').replace(/_/g, '/');
-        const rawKey = Uint8Array.from(atob(normalizedKeyB64), c => c.charCodeAt(0));
-        const cryptoKey = providedCryptoKey || await crypto.subtle.importKey(
-            'raw', rawKey,
-            { name: 'AES-GCM', length: 256 },
-            false, ['decrypt']
-        );
 
-        const dbBaseUrl = `https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app`;
-        const otpsUrl = `${dbBaseUrl}/otps/${uuid}.json`;
-
-        let otpData = (directOtpData && directOtpData.iv && directOtpData.data) ? directOtpData : null;
-        if (!otpData) {
-            const otpRes = await OtpSyncAuth.authFetch(otpsUrl, { cache: 'no-store', timeoutMs: 5000 });
-            if (!otpRes.ok) return;
-            otpData = await otpRes.json();
-        }
+        const cryptoKey = providedCryptoKey || await getCachedCryptoKey(aesKeyBase64);
+        const otpRes = await OtpSyncAuth.authFetch(otpsUrl, { cache: 'no-store', timeoutMs: 5000 });
+        if (!otpRes.ok) return;
+        const otpData = await otpRes.json();
 
         if (otpData && otpData.iv && otpData.data) {
             const sig = otpData.iv + otpData.data;
@@ -890,35 +924,25 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
         const otpCode = parts[0].trim();
         const sender = parts[1].trim();
 
-        // Smart Deduplication:
-        // 1. Simultaneous dual arrival (< 2.5s e.g. concurrent SMS + Email dispatch): suppress duplicate toast/chime.
-        // 2. Provider re-send within 10 minutes (600,000 ms): re-copy to clipboard and show an extended toast notifying user it's a re-sent OTP.
-        // 3. After 10 minutes: completely reset and treat as a fresh new OTP.
+        // Smart Deduplication + single batched storage read for instant UI delivery:
+        // 1. Simultaneous dual arrival (< 2.5s): suppress duplicate toast/chime.
+        // 2. Provider re-send within 10 minutes: re-copy and show re-sent toast.
+        // 3. After 10 minutes: treat as a fresh new OTP.
         const now = Date.now();
-        const stored = await chrome.storage.local.get(['recentDeliveredOtps']);
+        const stored = await chrome.storage.local.get(['linked', 'terminated', 'uuid', 'recentDeliveredOtps', 'otpHistory']);
+        if (!stored || !stored.linked || stored.terminated) return;
+
+        const targetUuid = parts.length >= 5 ? parts[4].trim() : null;
+        if (targetUuid && targetUuid !== 'ALL' && stored.uuid && targetUuid !== stored.uuid) {
+            console.log(`[OTP Sync] OTP targeted to ${targetUuid}, ignoring on this device ${stored.uuid}`);
+            return;
+        }
+
         const TEN_MINUTES_MS = 600000;
         let recentList = (stored.recentDeliveredOtps || []).filter(item => (now - item.time) < TEN_MINUTES_MS);
 
-        function extractTokens(str) {
-            if (!str) return [];
-            let clean = str.toLowerCase();
-            if (clean.length > 3 && (clean[2] === '-' || clean[2] === '_')) clean = clean.substring(3);
-            const ignore = new Set(['sms', 'otp', 'code', 'mail', 'gmail', 'service', 'noreply', 'team', 'account', 'info', 'support']);
-            return clean.split(/[^a-z0-9]+/).filter(t => t.length >= 3 && !ignore.has(t));
-        }
-
-        const senderTokens = extractTokens(sender);
         let isResentDuplicate = false;
-
-        const matchedIndex = recentList.findIndex(item => {
-            if (item.otp === otpCode) {
-                const elapsed = now - item.time;
-                if (elapsed <= TEN_MINUTES_MS) {
-                    return true;
-                }
-            }
-            return false;
-        });
+        const matchedIndex = recentList.findIndex(item => item.otp === otpCode && (now - item.time) <= TEN_MINUTES_MS);
 
         if (matchedIndex !== -1) {
             const elapsed = now - recentList[matchedIndex].time;
@@ -934,38 +958,51 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
             if (recentList.length > 10) recentList.pop();
         }
 
-        await chrome.storage.local.set({ recentDeliveredOtps: recentList });
-
-        // parts[2] = timestamp
-        // parts[3] = expiresAt timestamp in ms
         const parsedExpiry = parts.length >= 4 ? parseInt(parts[3], 10) : NaN;
-        const expiresAt = Number.isFinite(parsedExpiry) ? parsedExpiry : (Date.now() + 10 * 60 * 1000);
+        const expiresAt = Number.isFinite(parsedExpiry) ? parsedExpiry : (now + 10 * 60 * 1000);
+        const toastDuration = calculateOtpDisplayDuration(otpCode, isResentDuplicate);
+        const showUntil = now + toastDuration;
 
-        // parts[4] = targetUuid (optional device targeting)
-        const targetUuid = parts.length >= 5 ? parts[4].trim() : null;
-        const currentData = await chrome.storage.local.get(['uuid']);
-        if (targetUuid && targetUuid !== 'ALL' && currentData.uuid && targetUuid !== currentData.uuid) {
-            console.log(`[OTP Sync] OTP targeted to ${targetUuid}, ignoring on this device ${currentData.uuid}`);
-            return;
-        }
-
-        // Keep otpIntent active across re-sent/multiple OTPs in the same session
-
-        // 1. Copy to clipboard immediately in parallel (non-blocking) so toast appears with zero delay!
+        // 1. Dispatch clipboard + chime + in-page/desktop UI IMMEDIATELY in parallel (zero sequential waits!)
         copyToClipboard(otpCode);
 
-        // 3. Save pending toast for persistence across page reloads, redirects and tab switches
-        // Dynamic duration: 6.5s for 4-digit, 8.5s for 6-digit, 10s for 7+ digits, 7s for re-sent duplicates
-        const toastDuration = calculateOtpDisplayDuration(otpCode, isResentDuplicate);
-        const showUntil = Date.now() + toastDuration;
+        chrome.windows.getLastFocused({ populate: true, windowTypes: ['normal'] }, (focusedWindow) => {
+            if (chrome.runtime.lastError || !focusedWindow) {
+                showDesktopNotification(otpCode, sender, isResentDuplicate);
+                return;
+            }
+            const isChromeFocused = focusedWindow.focused && (focusedWindow.state !== 'minimized');
+            const activeTab = focusedWindow.tabs ? focusedWindow.tabs.find(t => t.active) : null;
+            const activeUrl = activeTab ? (activeTab.url || activeTab.pendingUrl || '') : '';
+            const isNormalWebTab = activeTab && !isRestrictedUrl(activeUrl);
+
+            if (isChromeFocused && isNormalWebTab) {
+                deliverToastToTab(activeTab.id, otpCode, sender, toastDuration, showUntil, isResentDuplicate);
+            } else {
+                showDesktopNotification(otpCode, sender, isResentDuplicate);
+            }
+        });
+
+        // 2. Persist recentDeliveredOtps, pendingToast, and otpHistory in ONE non-blocking batch write
+        let history = Array.isArray(stored.otpHistory) ? [...stored.otpHistory] : [];
+        const duplicateIndex = history.findIndex(h => h.otp === otpCode);
+        if (duplicateIndex !== -1) history.splice(duplicateIndex, 1);
+        history.unshift({ otp: otpCode, sender, time: now, expiresAt: expiresAt, isDuplicate: isResentDuplicate });
+        if (history.length > 3) history.pop();
+
         chrome.storage.local.set({
+            recentDeliveredOtps: recentList,
+            otpHistory: history,
             pendingToast: {
                 otp: otpCode,
                 sender: sender,
                 showUntil: showUntil,
                 isDuplicate: isResentDuplicate
             }
-        });
+        }).catch(() => {});
+
+        chrome.runtime.sendMessage({ action: "otp_received", otpCode, sender, isDuplicate: isResentDuplicate }).catch(() => {});
+
         setTimeout(() => {
             chrome.storage.local.get(['pendingToast'], (data) => {
                 if (data.pendingToast && data.pendingToast.showUntil <= Date.now()) {
@@ -974,58 +1011,16 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
             });
         }, toastDuration + 500);
 
-        // 4. Save to local history
-        chrome.storage.local.get(['otpHistory', 'uuid'], (data) => {
-            let history = data.otpHistory || [];
-            
-            // Check if exact same OTP is already in history
-            const duplicateIndex = history.findIndex(h => h.otp === otpCode);
-            
-            if (duplicateIndex !== -1) {
-                // It's a duplicate. Remove it from its current position so we can move it to the top
-                history.splice(duplicateIndex, 1);
-            }
-            
-            // Add to top of history (new or updated, with isDuplicate flag)
-            history.unshift({ otp: otpCode, sender, time: Date.now(), expiresAt: expiresAt, isDuplicate: isResentDuplicate });
-            
-            if (history.length > 3) history.pop();
-            chrome.storage.local.set({ otpHistory: history });
-            chrome.runtime.sendMessage({ action: "otp_received", otpCode, sender, isDuplicate: isResentDuplicate }).catch(() => {});
-            
-            // 4.5 Write lastOtpCapturedTime to Firebase for THIS specific device
-            if (data.uuid) {
-                const dateOpts = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true };
-                let dateStr = new Date().toLocaleString('en-US', dateOpts);
-                dateStr = dateStr.replace(',', ' at');
-                OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/lastOtpCapturedTime.json`, {
-                    method: 'PUT',
-                    body: JSON.stringify(dateStr)
-                }).catch(() => {});
-            }
-
-            // Decide between In-Page Slide-In Toast vs Windows Desktop Notification
-            chrome.windows.getLastFocused({ populate: true, windowTypes: ['normal'] }, (focusedWindow) => {
-                if (chrome.runtime.lastError || !focusedWindow) {
-                    showDesktopNotification(otpCode, sender, isResentDuplicate);
-                    return;
-                }
-                const isChromeFocused = focusedWindow.focused && (focusedWindow.state !== 'minimized');
-                const activeTab = focusedWindow.tabs ? focusedWindow.tabs.find(t => t.active) : null;
-                const activeUrl = activeTab ? (activeTab.url || activeTab.pendingUrl || '') : '';
-                const isNormalWebTab = activeTab && !isRestrictedUrl(activeUrl);
-
-                if (isChromeFocused && isNormalWebTab) {
-                    // User is actively in Chrome viewing a real webpage!
-                    // Deliver in-page slide-in toast to this tab ONLY. Zero desktop notification!
-                    deliverToastToTab(activeTab.id, otpCode, sender, toastDuration, showUntil, isResentDuplicate);
-                } else {
-                    // User is on chrome://newtab or restricted page, OR Chrome is minimized, OR user is outside Chrome (Notepad, Excel, etc.)
-                    // Show clean Windows 11 Desktop Notification!
-                    showDesktopNotification(otpCode, sender, isResentDuplicate);
-                }
-            });
-        });
+        // 3. Write lastOtpCapturedTime to Firebase asynchronously
+        if (stored.uuid) {
+            const dateOpts = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true };
+            let dateStr = new Date().toLocaleString('en-US', dateOpts);
+            dateStr = dateStr.replace(',', ' at');
+            OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${stored.uuid}/lastOtpCapturedTime.json`, {
+                method: 'PUT',
+                body: JSON.stringify(dateStr)
+            }).catch(() => {});
+        }
 
     } catch (e) {
         reportGlobalError(`Decryption failed: ${e.message}`);

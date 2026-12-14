@@ -63,9 +63,11 @@ class FirebaseManager {
         private val httpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectionPool(okhttp3.ConnectionPool(6, 5, TimeUnit.MINUTES))
-                .connectTimeout(2500, TimeUnit.MILLISECONDS)
-                .readTimeout(2500, TimeUnit.MILLISECONDS)
-                .writeTimeout(2500, TimeUnit.MILLISECONDS)
+                .pingInterval(15, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .connectTimeout(1200, TimeUnit.MILLISECONDS)
+                .readTimeout(1500, TimeUnit.MILLISECONDS)
+                .writeTimeout(1500, TimeUnit.MILLISECONDS)
                 .build()
         }
 
@@ -371,10 +373,16 @@ class FirebaseManager {
         }
     }
 
-    suspend fun warmUpConnection() = withContext(Dispatchers.IO) {
+    suspend fun warmUpConnection(sampleUuid: String? = null) = withContext(Dispatchers.IO) {
         try {
+            val auth = ensureAuthUid()
+            val targetUrl = if (!sampleUuid.isNullOrBlank() && UUID_SAFE_REGEX.matches(sampleUuid) && auth != null) {
+                appendAuthQuery("$RTDB_BASE_URL/devices/$sampleUuid.json?shallow=true", auth.second)
+            } else {
+                "$RTDB_BASE_URL/"
+            }
             val req = Request.Builder()
-                .url("$RTDB_BASE_URL/.settings/serverTimeOffset.json")
+                .url(targetUrl)
                 .head()
                 .build()
             httpClient.newCall(req).execute().use { resp ->
@@ -522,9 +530,9 @@ class FirebaseManager {
                     return@async restData
                 }
 
-                // Fallback: Firebase SDK snapshot
+                // Fallback: short-timeout Firebase SDK snapshot only when REST failed transiently
                 try {
-                    withTimeoutOrNull(3500) {
+                    withTimeoutOrNull(1200) {
                         val snapshot = devicesRef.child(uuid).get().await()
                         parseDataSnapshot(uuid, key, snapshot)
                     } ?: OtpTargetRouter.DeviceSnapshotData(uuid, key, exists = false)
@@ -540,6 +548,7 @@ class FirebaseManager {
         withContext(Dispatchers.IO) {
             try {
                 var (_, idToken) = ensureAuthUid() ?: return@withContext null
+                var tokenRefreshed = false
                 for (attempt in 0..1) {
                     val request = Request.Builder()
                         .url(appendAuthQuery("$RTDB_BASE_URL/devices/$uuid.json", idToken))
@@ -547,19 +556,33 @@ class FirebaseManager {
                         .get()
                         .build()
 
-                    httpClient.newCall(request).execute().use { response ->
-                        updateOffsetFromHttpDate(response.header("Date"))
-                        if (response.code == 401 && attempt == 0) {
-                            idToken = ensureAuthUid(forceRefreshToken = true)?.second ?: return@withContext null
-                            return@use
+                    try {
+                        httpClient.newCall(request).execute().use { response ->
+                            updateOffsetFromHttpDate(response.header("Date"))
+                            if (response.code == 401 && !tokenRefreshed) {
+                                tokenRefreshed = true
+                                idToken = ensureAuthUid(forceRefreshToken = true)?.second ?: return@withContext null
+                                return@use
+                            }
+                            if (response.code == 401 || response.code == 403) {
+                                // Access revoked / stale device UUID: skip 3.5s SDK fallback immediately
+                                return@withContext OtpTargetRouter.DeviceSnapshotData(uuid, key, exists = false)
+                            }
+                            if (!response.isSuccessful) return@withContext null
+                            val body = response.body?.string()?.trim() ?: return@withContext null
+                            if (body == "null" || body.isEmpty()) {
+                                return@withContext OtpTargetRouter.DeviceSnapshotData(uuid, key, exists = false)
+                            }
+                            val json = JSONObject(body)
+                            return@withContext parseJsonSnapshot(uuid, key, json)
                         }
-                        if (!response.isSuccessful) return@withContext null
-                        val body = response.body?.string()?.trim() ?: return@withContext null
-                        if (body == "null" || body.isEmpty()) {
-                            return@withContext OtpTargetRouter.DeviceSnapshotData(uuid, key, exists = false)
+                    } catch (ioEx: java.io.IOException) {
+                        if (attempt == 0) {
+                            // Evict stale pooled socket dropped during Doze/carrier NAT and retry immediately
+                            httpClient.connectionPool.evictAll()
+                        } else {
+                            throw ioEx
                         }
-                        val json = JSONObject(body)
-                        return@withContext parseJsonSnapshot(uuid, key, json)
                     }
                 }
                 null
@@ -578,6 +601,7 @@ class FirebaseManager {
                     put("iv", encryptedData["iv"] ?: "")
                     put("data", encryptedData["data"] ?: "")
                 }.toString()
+                var tokenRefreshed = false
 
                 for (attempt in 0..1) {
                     val request = Request.Builder()
@@ -585,12 +609,21 @@ class FirebaseManager {
                         .put(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
 
-                    httpClient.newCall(request).execute().use { response ->
-                        if (response.code == 401 && attempt == 0) {
-                            idToken = ensureAuthUid(forceRefreshToken = true)?.second ?: return@withContext false
-                            return@use
+                    try {
+                        httpClient.newCall(request).execute().use { response ->
+                            if (response.code == 401 && !tokenRefreshed) {
+                                tokenRefreshed = true
+                                idToken = ensureAuthUid(forceRefreshToken = true)?.second ?: return@withContext false
+                                return@use
+                            }
+                            return@withContext response.isSuccessful
                         }
-                        return@withContext response.isSuccessful
+                    } catch (ioEx: java.io.IOException) {
+                        if (attempt == 0) {
+                            httpClient.connectionPool.evictAll()
+                        } else {
+                            throw ioEx
+                        }
                     }
                 }
                 false

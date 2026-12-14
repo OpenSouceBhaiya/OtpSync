@@ -127,12 +127,12 @@ class SmsReceiver : BroadcastReceiver() {
                     val validExpiry = extractedOtp.expiresAt?.takeIf { it > nowMs + 30_000L } ?: defaultExpiry
 
                     try {
-                        // Broadcast to PC immediately in true parallel with local SQLCipher Room write
+                        // Broadcast to PC immediately in true parallel on IO dispatcher before SQLCipher Room write
                         val firebaseManager = (appContext.applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
                             ?: FirebaseManager()
                         val allKeys = settingsManager.getAllLinkedDeviceKeys()
                         val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(appContext)
-                        val broadcastDeferred = async {
+                        val broadcastDeferred = async(Dispatchers.IO) {
                             if (allKeys.isEmpty()) emptyList()
                             else firebaseManager.broadcastOtp(
                                 otpCode = otpCode,

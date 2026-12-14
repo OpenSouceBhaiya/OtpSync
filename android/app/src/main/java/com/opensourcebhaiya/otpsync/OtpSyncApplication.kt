@@ -20,14 +20,16 @@ class OtpSyncApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         installRootCrashHandler()
-        // Pre-warm EncryptedSharedPreferences, Firebase Auth, RTDB time offset, and HTTP/2 pool asynchronously on app start
+        // Pre-warm EncryptedSharedPreferences, Firebase Auth, and HTTP/2 pool asynchronously on app start
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob()).launch {
+            var sampleUuid: String? = null
             try {
-                com.opensourcebhaiya.otpsync.data.SettingsManager(applicationContext)
+                val sm = com.opensourcebhaiya.otpsync.data.SettingsManager(applicationContext)
+                sampleUuid = sm.getLinkedDeviceUuids().firstOrNull()
             } catch (_: Throwable) {}
             try {
                 sharedFirebaseManager.ensureAuthUid()
-                sharedFirebaseManager.warmUpConnection()
+                sharedFirebaseManager.warmUpConnection(sampleUuid)
             } catch (_: Throwable) {}
         }
     }

@@ -768,7 +768,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const lastCheck = await OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, { cache: 'no-store', timeoutMs: 3000 });
                     if (lastCheck.ok) {
                         const checked = await lastCheck.json();
-                        if (checked && checked.dateLinked) return;
+                        if (checked && checked.dateLinked) {
+                            clearInterval(window.timerInterval);
+                            return;
+                        }
                     }
                 } catch (_) {}
                 uuid = generateUUID();

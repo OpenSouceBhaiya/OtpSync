@@ -793,7 +793,16 @@ function snapThanos(element) {
     const attachDomObserver = () => {
         const targetRoot = document.body || document.documentElement;
         if (targetRoot) {
-            const observer = new MutationObserver(() => scheduleAuthAndOtpScan(250));
+            const observer = new MutationObserver((mutations) => {
+                const hasRelevantMutation = mutations.some(m => {
+                    const t = m.target;
+                    if (!t) return false;
+                    if (t.id === 'otpsync-toast' || (t.classList && t.classList.contains('dust-canvas'))) return false;
+                    if (t.closest && t.closest('#otpsync-toast')) return false;
+                    return true;
+                });
+                if (hasRelevantMutation) scheduleAuthAndOtpScan(250);
+            });
             observer.observe(targetRoot, { childList: true, subtree: true, attributes: true, attributeFilter: ['type', 'class', 'style'] });
         }
     };
