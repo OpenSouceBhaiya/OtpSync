@@ -1,5 +1,5 @@
 // background.js — OTP Sync Chrome Extension
-importScripts('firebase_auth.js');
+importScripts('i18n.js', 'firebase_auth.js');
 
 // Top-level state (initialized before listeners to avoid Temporal Dead Zone errors)
 const SERVER_TS = { ".sv": "timestamp" };
@@ -7,9 +7,6 @@ let lastHeartbeatPushMs = 0;
 let isListening = false;
 let lastHandledOtp = null;
 let lastHandledTime = 0;
-let lastDeliveredOtp = null;
-let lastDeliveredTime = 0;
-let iconAnimInterval = null;
 let iconGeneration = 0;
 let cachedIconBitmap = null;
 let pollTimerId = null;
@@ -17,6 +14,10 @@ let pollGeneration = 0;
 let currentIconState = 'none';
 let currentUuid = null;
 let offscreenSetupPromise = null;
+let clipboardSetupPromise = null;
+let internetOffline = false;
+let otpDeliveryChain = Promise.resolve();
+let inMemoryRecentOtps = null;
 let pendingOtpRefetch = false;
 let cachedCryptoKeyB64 = null;
 let cachedCryptoKey = null;
@@ -31,7 +32,7 @@ function deriveIconStateFromStatus(statusData) {
     if (statusData.status === 'error_no_accounts') {
         return 'error';
     }
-    if (statusData.syncEnabled === false || statusData.status === 'paused' || statusData.status === 'offline' || navigator.onLine === false) {
+    if (statusData.syncEnabled === false || statusData.status === 'paused' || statusData.status === 'offline' || internetOffline || navigator.onLine === false) {
         return 'warning';
     }
     return 'active';
@@ -127,9 +128,13 @@ self.addEventListener('unhandledrejection', (event) => {
 });
 
 self.addEventListener('offline', () => {
+    internetOffline = true;
+    chrome.storage.local.set({ internetOffline: true }).catch(() => {});
     setToolbarIcon('warning');
 });
 self.addEventListener('online', () => {
+    internetOffline = false;
+    chrome.storage.local.set({ internetOffline: false }).catch(() => {});
     refreshLinkedIconAndState();
 });
 
@@ -390,11 +395,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     } else if (!isFromTab && message.action === "force_icon") {
         setToolbarIcon(message.state || 'error', true);
         if (message.state === 'active') {
+            internetOffline = false;
+            chrome.storage.local.set({ internetOffline: false }).catch(() => {});
             refreshLinkedIconAndState();
         }
-    } else if (!isFromTab && message.action === "online_check") {
+    } else if (!isFromTab && (message.action === "online_check" || message.action === "network_probe_ok")) {
+        internetOffline = false;
+        chrome.storage.local.set({ internetOffline: false }).catch(() => {});
         refreshLinkedIconAndState();
-    } else if (!isFromTab && message.action === "offline_detected") {
+    } else if (!isFromTab && (message.action === "offline_detected" || message.action === "network_probe_failed")) {
+        internetOffline = true;
+        chrome.storage.local.set({ internetOffline: true }).catch(() => {});
         chrome.storage.local.get(['linked', 'terminated'], (d) => {
             if (d && d.linked && !d.terminated) {
                 setToolbarIcon('warning', true);
@@ -601,10 +612,6 @@ async function setToolbarIcon(state, forceRedraw = false) {
     currentIconState = state;
     chrome.storage.local.set({ lastKnownIconState: state }).catch(() => {});
     const myGen = ++iconGeneration;
-    if (iconAnimInterval) {
-        clearInterval(iconAnimInterval);
-        iconAnimInterval = null;
-    }
 
     try {
         if (!cachedIconBitmap) {
@@ -728,8 +735,8 @@ async function startListening(uuid, aesKeyBase64, force = false) {
                     await chrome.offscreen.createDocument({
                         url: 'offscreen.html',
                         // Omit AUDIO_PLAYBACK reason so Chrome does NOT auto-close offscreen after 30s of silence
-                        reasons: ['CLIPBOARD', 'DOM_PARSER'],
-                        justification: 'Persistent Firebase SSE listener, OTP clipboard copy, and HTML parsing'
+                        reasons: ['CLIPBOARD'],
+                        justification: 'Persistent Firebase SSE listener and OTP clipboard copy'
                     });
                     await new Promise(resolve => setTimeout(resolve, 250));
                 }
@@ -777,12 +784,21 @@ async function startListening(uuid, aesKeyBase64, force = false) {
             }
             if (!statusRes.ok || !statusData) {
                 bgFetchFailures++;
+                if (bgFetchFailures >= 3 || navigator.onLine === false) {
+                    internetOffline = true;
+                    chrome.storage.local.set({ internetOffline: true }).catch(() => {});
+                    setToolbarIcon('warning');
+                }
                 if (isListening && myGeneration === pollGeneration) {
                     pollTimerId = setTimeout(pollLoop, 30000);
                 }
                 return;
             }
 
+            if (internetOffline) {
+                internetOffline = false;
+                chrome.storage.local.set({ internetOffline: false }).catch(() => {});
+            }
             applyDeviceStatusSnapshot(uuid, statusData);
 
             bgFetchFailures = 0; // reset on success
@@ -793,6 +809,8 @@ async function startListening(uuid, aesKeyBase64, force = false) {
             // Silent — network hiccup
             bgFetchFailures++;
             if (bgFetchFailures >= 3 || navigator.onLine === false) {
+                internetOffline = true;
+                chrome.storage.local.set({ internetOffline: true }).catch(() => {});
                 setToolbarIcon('warning');
             }
         }
@@ -901,41 +919,56 @@ async function fetchOtpImmediately(uuid, aesKeyBase64, providedCryptoKey = null,
     }
 }
 
-// ─── Clipboard ───────────────────────────────────────────────────────────────
-async function copyToClipboard(text) {
+// ─── Clipboard (serialized offscreen guard) ─────────────────────────────────
+async function copyToClipboard(text, playChime = true) {
     try {
-        const hasDoc = await chrome.offscreen.hasDocument();
-        if (!hasDoc) {
-            await chrome.offscreen.createDocument({
-                url: 'offscreen.html',
-                reasons: ['CLIPBOARD', 'DOM_PARSER'],
-                justification: 'Copy OTP to clipboard and play chime'
-            }).catch(e => { 
-                if(!e.message.includes("single offscreen document")) throw e; 
-            });
-            await new Promise(resolve => setTimeout(resolve, 150));
+        if (!clipboardSetupPromise) {
+            clipboardSetupPromise = (async () => {
+                const hasDoc = await chrome.offscreen.hasDocument();
+                if (!hasDoc) {
+                    await chrome.offscreen.createDocument({
+                        url: 'offscreen.html',
+                        reasons: ['CLIPBOARD'],
+                        justification: 'Copy OTP to clipboard and play chime'
+                    }).catch(e => {
+                        if (!e.message || !e.message.includes("single offscreen document")) throw e;
+                    });
+                    await new Promise(resolve => setTimeout(resolve, 150));
+                }
+            })().finally(() => { clipboardSetupPromise = null; });
         }
-        chrome.runtime.sendMessage({ type: 'copy-data-to-clipboard', target: 'offscreen', data: text }).catch(() => {});
+        await clipboardSetupPromise;
+        chrome.runtime.sendMessage({ type: 'copy-data-to-clipboard', target: 'offscreen', data: text, playChime }).catch(() => {});
     } catch (e) { /* offscreen unavailable */ }
 }
 
-function reportGlobalError(msg) {
-    if (!msg) return;
-    chrome.storage.local.get(['globalErrors'], (data) => {
-        if (chrome.runtime.lastError) return;
-        const errors = (data && Array.isArray(data.globalErrors)) ? data.globalErrors : [];
-        errors.unshift({ msg, time: Date.now() });
-        if (errors.length > 20) errors.pop();
-        chrome.storage.local.set({ globalErrors: errors }, () => {
-            if (chrome.runtime.lastError) return;
-            chrome.runtime.sendMessage({ action: "global_error_updated" }).catch(() => {});
-        });
-    });
+function getOtpUiLabels(langCode, sender, isDuplicate, otpCode) {
+    const lang = langCode || 'en';
+    const tr = (key, fallback) => (self.I18N && typeof self.I18N.getTranslation === 'function')
+        ? self.I18N.getTranslation(key, lang)
+        : fallback;
+    const displaySender = sender && sender.length > 25 ? sender.substring(0, 23) + '…' : (sender || 'OTP Sync');
+    return {
+        toastTitle: isDuplicate ? tr('ext_toast_same_otp', '✓ Same OTP Re-sent') : tr('ext_toast_copied', '✓ OTP Copied'),
+        toastFrom: tr('ext_toast_from', 'from'),
+        toastRecopied: tr('ext_toast_recopied', 'Re-copied to Clipboard'),
+        toastCopiedBang: tr('ext_toast_copied_bang', '✓ Copied to Clipboard!'),
+        notifTitle: isDuplicate
+            ? tr('ext_notif_same_otp_fmt', '✓ Same OTP: %s (Re-sent)').replace('%s', otpCode)
+            : `✓ OTP: ${otpCode}`,
+        notifMessage: `${tr('ext_toast_from', 'from')} ${displaySender} · ${tr('ext_notif_copied_suffix', 'Copied to Clipboard')}`
+    };
 }
 
-// Removed Carry Forward Toast logic as requested by user to prevent duplicate animations on tab switch
-// ─── Decrypt & Deliver OTP ───────────────────────────────────────────────────
-async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
+// ─── Decrypt & Deliver OTP (Strictly Serialized to Prevent Multi-Channel Races) ─
+function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
+    otpDeliveryChain = otpDeliveryChain
+        .then(() => handleEncryptedOtpSerialized(ivBase64, dataBase64, cryptoKey))
+        .catch(() => {});
+    return otpDeliveryChain;
+}
+
+async function handleEncryptedOtpSerialized(ivBase64, dataBase64, cryptoKey) {
     try {
         const iv = Uint8Array.from(atob(ivBase64), c => c.charCodeAt(0));
         const cipher = Uint8Array.from(atob(dataBase64), c => c.charCodeAt(0));
@@ -943,57 +976,76 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
         const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, cryptoKey, cipher);
         const text = new TextDecoder().decode(decrypted);
 
-        // Format: "otpCode|sender|timestamp"
+        // Format: "otpCode|sender|timestamp|expiresAt|targetUuid|[burstChannels]"
         const parts = text.split('|');
-        if (parts.length < 2) {
-            reportGlobalError("Decrypted OTP payload format invalid.");
-            return;
-        }
+        if (parts.length < 2) return;
 
         const otpCode = parts[0].trim();
         const sender = parts[1].trim();
+        const burstChannels = parts.length >= 6 ? parts[5].trim() : '';
 
-        // Smart Deduplication + single batched storage read for instant UI delivery:
-        // 1. Simultaneous dual arrival (< 2.5s): suppress duplicate toast/chime.
-        // 2. Provider re-send within 10 minutes: re-copy and show re-sent toast.
-        // 3. After 10 minutes: treat as a fresh new OTP.
         const now = Date.now();
-        const stored = await chrome.storage.local.get(['linked', 'terminated', 'uuid', 'recentDeliveredOtps', 'otpHistory']);
+        const stored = await chrome.storage.local.get(['linked', 'terminated', 'uuid', 'appLanguage', 'recentDeliveredOtps', 'otpHistory', 'pendingToast']);
         if (!stored || !stored.linked || stored.terminated) return;
 
         const targetUuid = parts.length >= 5 ? parts[4].trim() : null;
         if (targetUuid && targetUuid !== 'ALL' && stored.uuid && targetUuid !== stored.uuid) {
-            console.log(`[OTP Sync] OTP targeted to ${targetUuid}, ignoring on this device ${stored.uuid}`);
             return;
         }
 
-        const TEN_MINUTES_MS = 600000;
-        let recentList = (stored.recentDeliveredOtps || []).filter(item => (now - item.time) < TEN_MINUTES_MS);
+        const TEN_MINUTES_MS = 600_000;
+        const BURST_WINDOW_MS = 20_000;
+        const baseList = Array.isArray(inMemoryRecentOtps) ? inMemoryRecentOtps : (stored.recentDeliveredOtps || []);
+        let recentList = baseList.filter(item => (now - item.time) < TEN_MINUTES_MS);
 
         let isResentDuplicate = false;
         const matchedIndex = recentList.findIndex(item => item.otp === otpCode && (now - item.time) <= TEN_MINUTES_MS);
 
         if (matchedIndex !== -1) {
             const elapsed = now - recentList[matchedIndex].time;
-            if (elapsed <= 2500) {
-                console.log(`[OTP Sync] Simultaneous burst suppressed (${elapsed}ms).`);
+            // Simultaneous multi-channel arrival (e.g. SMS + WhatsApp + Gmail + Truecaller):
+            // Never restart animation, never re-chime, never suppress for 5 minutes!
+            // If burstChannels metadata arrived, smoothly update the visible toast label in-place.
+            if (burstChannels || elapsed <= BURST_WINDOW_MS) {
+                if (burstChannels) {
+                    const updatedPt = stored.pendingToast && stored.pendingToast.otp === otpCode
+                        ? { ...stored.pendingToast, channels: burstChannels }
+                        : null;
+                    if (updatedPt) {
+                        await chrome.storage.local.set({ pendingToast: updatedPt }).catch(() => {});
+                        if (!updatedPt.suppressedInPage) {
+                            const windows = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] }).catch(() => []);
+                            const focusedWindow = Array.isArray(windows) ? windows.find(w => w.focused && w.state !== 'minimized') : null;
+                            const activeTab = focusedWindow && focusedWindow.tabs ? focusedWindow.tabs.find(t => t.active) : null;
+                            if (activeTab && activeTab.id !== undefined) {
+                                chrome.tabs.sendMessage(activeTab.id, {
+                                    action: "update_toast_channels",
+                                    otp: otpCode,
+                                    sender,
+                                    channels: burstChannels
+                                }).catch(() => {});
+                            }
+                        }
+                    }
+                }
                 return;
-            } else {
-                isResentDuplicate = true;
-                recentList[matchedIndex].time = now;
             }
+            isResentDuplicate = true;
+            recentList[matchedIndex] = { ...recentList[matchedIndex], time: now };
         } else {
             recentList.unshift({ otp: otpCode, sender, time: now });
             if (recentList.length > 10) recentList.pop();
         }
+        inMemoryRecentOtps = recentList;
 
         const parsedExpiry = parts.length >= 4 ? parseInt(parts[3], 10) : NaN;
         const expiresAt = Number.isFinite(parsedExpiry) ? parsedExpiry : (now + 10 * 60 * 1000);
         const toastDuration = calculateOtpDisplayDuration(otpCode, isResentDuplicate);
         const showUntil = now + toastDuration;
+        const labels = getOtpUiLabels(stored.appLanguage || 'en', sender, isResentDuplicate, otpCode);
 
         // 1. Copy OTP + chime immediately at 0ms
-        copyToClipboard(otpCode);
+        copyToClipboard(otpCode, true);
 
         // 2. Mutual-exclusion UI routing: In-page toast ONLY when Chrome normal window is focused on a normal web tab;
         //    otherwise show Chrome desktop notification ONLY (never both simultaneously).
@@ -1008,33 +1060,35 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
             const isNormalWebTab = Boolean(activeTab && !isRestrictedUrl(activeUrl));
 
             if (focusedWindow && isNormalWebTab) {
-                showedInPageNow = await deliverToastToTab(activeTab.id, otpCode, sender, toastDuration, showUntil, isResentDuplicate);
+                showedInPageNow = await deliverToastToTab(activeTab.id, otpCode, sender, toastDuration, showUntil, isResentDuplicate, burstChannels, labels);
                 if (!showedInPageNow) {
-                    showDesktopNotification(otpCode, sender, isResentDuplicate);
+                    showDesktopNotification(otpCode, sender, isResentDuplicate, labels);
                 }
             } else {
-                showDesktopNotification(otpCode, sender, isResentDuplicate);
+                showDesktopNotification(otpCode, sender, isResentDuplicate, labels);
             }
-        } catch (routeErr) {
-            showDesktopNotification(otpCode, sender, isResentDuplicate);
+        } catch (_) {
+            showDesktopNotification(otpCode, sender, isResentDuplicate, labels);
         }
 
-        // 3. Persist recentDeliveredOtps, pendingToast, and otpHistory in ONE batch write AFTER routing mode is known
+        // 3. Persist recentDeliveredOtps, pendingToast, and otpHistory atomically inside serialized queue
         let history = Array.isArray(stored.otpHistory) ? [...stored.otpHistory] : [];
         const duplicateIndex = history.findIndex(h => h.otp === otpCode);
         if (duplicateIndex !== -1) history.splice(duplicateIndex, 1);
         history.unshift({ otp: otpCode, sender, time: now, expiresAt: expiresAt, isDuplicate: isResentDuplicate });
         if (history.length > 3) history.pop();
 
-        chrome.storage.local.set({
+        await chrome.storage.local.set({
             recentDeliveredOtps: recentList,
             otpHistory: history,
             pendingToast: {
                 otp: otpCode,
                 sender: sender,
+                channels: burstChannels || '',
                 showUntil: showUntil,
                 isDuplicate: isResentDuplicate,
-                suppressedInPage: !showedInPageNow
+                suppressedInPage: !showedInPageNow,
+                labels: labels
             }
         }).catch(() => {});
 
@@ -1048,7 +1102,6 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
             });
         }, toastDuration + 500);
 
-        // 3. Write lastOtpCapturedTime to Firebase asynchronously
         if (stored.uuid) {
             const dateOpts = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true };
             let dateStr = new Date().toLocaleString('en-US', dateOpts);
@@ -1058,54 +1111,40 @@ async function handleEncryptedOtp(ivBase64, dataBase64, cryptoKey) {
                 body: JSON.stringify(dateStr)
             }).catch(() => {});
         }
-
-    } catch (e) {
-        reportGlobalError(`Decryption failed: ${e.message}`);
-    }
+    } catch (_) {}
 }
 
 function calculateOtpDisplayDuration(otpCode, isDuplicate = false) {
     const rawCode = (otpCode || '').replace(/\s+/g, '');
     const len = rawCode.length;
-    if (isDuplicate) return 7000; // 7s for re-sent duplicate
-    if (len <= 4) return 6500;    // 6.5s for 4-digit OTP
-    if (len <= 6) return 8500;    // 8.5s for standard 6-digit OTP
-    return 10000;                 // 10s for 7+ digits
+    if (isDuplicate) return 7000;
+    if (len <= 4) return 6500;
+    if (len <= 6) return 8500;
+    return 10000;
 }
 
-function showDesktopNotification(otpCode, sender, isDuplicate = false) {
+function showDesktopNotification(otpCode, sender, isDuplicate = false, labels = null) {
     try {
-        if (!chrome.notifications || !chrome.notifications.create) {
-            console.warn('[OTP Sync] chrome.notifications API not available');
-            return;
-        }
-        const title = isDuplicate ? `✓ Same OTP: ${otpCode} (Re-sent)` : `✓ OTP: ${otpCode}`;
-        const displaySender = sender && sender.length > 25 ? sender.substring(0, 23) + '…' : (sender || 'OTP Sync');
-        const message = `from ${displaySender} · Copied to Clipboard`;
-
+        if (!chrome.notifications || !chrome.notifications.create) return;
+        const fallback = labels || getOtpUiLabels('en', sender, isDuplicate, otpCode);
         const notifId = 'otpsync_' + Date.now();
         const duration = calculateOtpDisplayDuration(otpCode, isDuplicate);
         chrome.notifications.create(notifId, {
             type: 'basic',
             iconUrl: chrome.runtime.getURL('icon128.png'),
-            title: title,
-            message: message,
+            title: fallback.notifTitle,
+            message: fallback.notifMessage,
             priority: 2,
-            silent: true // Custom iPhone glass chime plays through offscreen document
+            silent: true
         }, () => {
-            if (chrome.runtime.lastError) {
-                console.warn('[OTP Sync] Desktop notification error:', chrome.runtime.lastError);
-            }
-            // Dynamic auto-dismiss based on OTP length (6.5s for 4-digit, 8.5s for 6-digit, 10s for 7+ digits, 7s for duplicate)
+            if (chrome.runtime.lastError) return;
             setTimeout(() => {
                 if (chrome.notifications && chrome.notifications.clear) {
                     chrome.notifications.clear(notifId, () => {});
                 }
             }, duration);
         });
-    } catch (e) {
-        console.warn('[OTP Sync] Notification exception:', e);
-    }
+    } catch (_) {}
 }
 
 if (typeof chrome !== 'undefined' && chrome.notifications && chrome.notifications.onClicked) {
@@ -1136,45 +1175,19 @@ function isRestrictedUrl(url) {
            lower.includes('://chrome.google.com/webstore');
 }
 
-async function getActiveWebTab() {
-    // 1. Try active tab in last focused window
+async function deliverToastToTab(tabId, otpCode, sender, toastDuration, showUntil, isDuplicate, channels = '', labels = null) {
+    const payload = {
+        action: "show_toast_and_copy",
+        otp: otpCode,
+        sender,
+        channels,
+        timeRemaining: toastDuration,
+        showUntil: showUntil,
+        isDuplicate: isDuplicate,
+        labels: labels
+    };
     try {
-        const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-        if (tabs && tabs.length > 0 && !isRestrictedUrl(tabs[0].url)) {
-            return tabs[0];
-        }
-    } catch (_) {}
-
-    // 2. Try active tab in current window
-    try {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs && tabs.length > 0 && !isRestrictedUrl(tabs[0].url)) {
-            return tabs[0];
-        }
-    } catch (_) {}
-
-    // 3. Fallback: query all active tabs across all Chrome windows
-    try {
-        const tabs = await chrome.tabs.query({ active: true });
-        if (tabs && tabs.length > 0) {
-            const webTab = tabs.find(t => !isRestrictedUrl(t.url));
-            if (webTab) return webTab;
-        }
-    } catch (_) {}
-
-    return null;
-}
-
-async function deliverToastToTab(tabId, otpCode, sender, toastDuration, showUntil, isDuplicate) {
-    try {
-        await chrome.tabs.sendMessage(tabId, {
-            action: "show_toast_and_copy",
-            otp: otpCode,
-            sender,
-            timeRemaining: toastDuration,
-            showUntil: showUntil,
-            isDuplicate: isDuplicate
-        });
+        await chrome.tabs.sendMessage(tabId, payload);
         return true;
     } catch (_) {
         // Tab had disconnected content script — dynamically inject and re-deliver
@@ -1182,14 +1195,7 @@ async function deliverToastToTab(tabId, otpCode, sender, toastDuration, showUnti
             await chrome.scripting.insertCSS({ target: { tabId }, files: ["content.css"] });
             await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
             await new Promise(r => setTimeout(r, 60));
-            await chrome.tabs.sendMessage(tabId, {
-                action: "show_toast_and_copy",
-                otp: otpCode,
-                sender,
-                timeRemaining: toastDuration,
-                showUntil: showUntil,
-                isDuplicate: isDuplicate
-            });
+            await chrome.tabs.sendMessage(tabId, payload);
             return true;
         } catch (_) {
             return false;
@@ -1202,13 +1208,15 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (changeInfo.status === 'complete' && tab && tab.active && !isRestrictedUrl(tab.url)) {
         chrome.storage.local.get(['pendingToast'], (data) => {
             const pt = data.pendingToast;
-            if (pt && pt.showUntil && Date.now() < pt.showUntil) {
+            if (pt && !pt.suppressedInPage && pt.showUntil && Date.now() < pt.showUntil) {
                 chrome.tabs.sendMessage(tabId, {
                     action: "ensure_pinned_toast",
                     otp: pt.otp,
                     sender: pt.sender,
+                    channels: pt.channels || '',
                     showUntil: pt.showUntil,
-                    isDuplicate: Boolean(pt.isDuplicate)
+                    isDuplicate: Boolean(pt.isDuplicate),
+                    labels: pt.labels || null
                 }).catch(() => {});
             }
         });
@@ -1225,27 +1233,24 @@ chrome.tabs.onActivated.addListener(async (activeInfo) => {
         if (!tab || isRestrictedUrl(tab.url)) return;
 
         const pt = data.pendingToast;
-        if (pt && pt.showUntil && (pt.showUntil - Date.now() > 300)) {
+        if (pt && !pt.suppressedInPage && pt.showUntil && (pt.showUntil - Date.now() > 300)) {
+            const msg = {
+                action: "ensure_pinned_toast",
+                otp: pt.otp,
+                sender: pt.sender,
+                channels: pt.channels || '',
+                showUntil: pt.showUntil,
+                isDuplicate: Boolean(pt.isDuplicate),
+                labels: pt.labels || null
+            };
             try {
-                await chrome.tabs.sendMessage(activeInfo.tabId, {
-                    action: "ensure_pinned_toast",
-                    otp: pt.otp,
-                    sender: pt.sender,
-                    showUntil: pt.showUntil,
-                    isDuplicate: Boolean(pt.isDuplicate)
-                });
+                await chrome.tabs.sendMessage(activeInfo.tabId, msg);
             } catch (_) {
                 try {
                     await chrome.scripting.insertCSS({ target: { tabId: activeInfo.tabId }, files: ["content.css"] });
                     await chrome.scripting.executeScript({ target: { tabId: activeInfo.tabId }, files: ["content.js"] });
                     await new Promise(r => setTimeout(r, 60));
-                    await chrome.tabs.sendMessage(activeInfo.tabId, {
-                        action: "ensure_pinned_toast",
-                        otp: pt.otp,
-                        sender: pt.sender,
-                        showUntil: pt.showUntil,
-                        isDuplicate: Boolean(pt.isDuplicate)
-                    });
+                    await chrome.tabs.sendMessage(activeInfo.tabId, msg);
                 } catch (_) {}
             }
         }

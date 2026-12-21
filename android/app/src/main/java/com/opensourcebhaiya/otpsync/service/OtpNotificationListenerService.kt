@@ -25,6 +25,10 @@ class OtpNotificationListenerService : NotificationListenerService() {
     private var connectedListener: com.google.firebase.database.ValueEventListener? = null
     private var smsObserver: android.database.ContentObserver? = null
     private var loggedMissingReadSms = false
+    private val seenNotifLock = Any()
+    private val seenNotifMessagesByKey = object : LinkedHashMap<String, MutableSet<String>>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableSet<String>>?): Boolean = size > 120
+    }
     private val processedSmsIds = java.util.Collections.synchronizedSet(object : LinkedHashSet<Long>() {
         override fun add(element: Long): Boolean {
             if (size >= 64) {
@@ -100,8 +104,17 @@ class OtpNotificationListenerService : NotificationListenerService() {
             } catch (_: Exception) {}
             connectedListener = null
         }
+        synchronized(seenNotifLock) { seenNotifMessagesByKey.clear() }
         serviceJob.cancel()
         Log.d("OtpNotification", "Notification Listener Service Destroyed")
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        super.onNotificationRemoved(sbn)
+        val key = sbn?.key ?: return
+        synchronized(seenNotifLock) {
+            seenNotifMessagesByKey.remove(key)
+        }
     }
 
     private fun registerSmsObserver() {
@@ -213,28 +226,12 @@ class OtpNotificationListenerService : NotificationListenerService() {
             ?: compatMessagingStyle?.messages?.lastOrNull()?.person?.name?.toString()
             ?: ""
         
-        val messagingTexts = extractMessagingTexts(sbn.notification, compatMessagingStyle)
+        val messagingItems = extractMessagingItems(sbn.notification, compatMessagingStyle)
         val textLinesList = extractTextLines(extras)
+        val notifKey = sbn.key ?: "${packageName}_${sbn.id}"
 
-        val allTextBuilder = StringBuilder()
-        
-        // Append standard fields first to maintain order
-        val ticker = sbn.notification.tickerText?.toString() ?: ""
-        if (ticker.isNotBlank()) allTextBuilder.append(ticker).append("\n")
-        if (title.isNotBlank()) allTextBuilder.append(title).append("\n")
-        if (text.isNotBlank()) allTextBuilder.append(text).append("\n")
-        if (bigText.isNotBlank() && bigText != text) allTextBuilder.append(bigText).append("\n")
-        for (m in messagingTexts) {
-            allTextBuilder.append(m).append("\n")
-        }
-        for (l in textLinesList) {
-            allTextBuilder.append(l).append("\n")
-        }
-        if (subText.isNotBlank() && subText != title) allTextBuilder.append(subText).append("\n")
-        if (summaryText.isNotBlank() && summaryText != title) allTextBuilder.append(summaryText).append("\n")
-        if (conversationTitle.isNotBlank() && conversationTitle != title) allTextBuilder.append(conversationTitle).append("\n")
-        
-        // Loop through all other extras to catch hidden fields used by verified businesses / RCS
+        // Collect additional unhandled extras separately (never mix notification quick-action labels like "Copy" into body text)
+        val extraUnhandledList = mutableListOf<String>()
         try {
             val handledKeys = setOf(
                 Notification.EXTRA_TITLE, Notification.EXTRA_TITLE_BIG,
@@ -253,21 +250,17 @@ class OtpNotificationListenerService : NotificationListenerService() {
                 val value = extras.get(key)
                 when (value) {
                     is CharSequence -> {
-                        val strValue = value.toString()
-                        if (strValue.isNotBlank()) allTextBuilder.append(strValue).append("\n")
+                        val strValue = value.toString().trim()
+                        if (strValue.isNotBlank()) extraUnhandledList.add(strValue)
                     }
                     is Array<*> -> {
                         for (item in value) {
-                            if (item is CharSequence && item.isNotBlank()) {
-                                allTextBuilder.append(item.toString()).append("\n")
-                            }
+                            if (item is CharSequence && item.isNotBlank()) extraUnhandledList.add(item.toString().trim())
                         }
                     }
                     is Iterable<*> -> {
                         for (item in value) {
-                            if (item is CharSequence && item.isNotBlank()) {
-                                allTextBuilder.append(item.toString()).append("\n")
-                            }
+                            if (item is CharSequence && item.isNotBlank()) extraUnhandledList.add(item.toString().trim())
                         }
                     }
                 }
@@ -283,36 +276,86 @@ class OtpNotificationListenerService : NotificationListenerService() {
                 val actionTitle = action.title?.toString()
                 if (!actionTitle.isNullOrBlank()) {
                     actionTitles.add(actionTitle)
-                    allTextBuilder.append(actionTitle).append("\n")
                 }
             }
         }
 
-        val fullText = allTextBuilder.toString().trim()
-        if (fullText.isBlank() && title.isBlank()) return
+        // Per-notification stacked diffing: isolate ONLY newly arriving stacked messages/lines on this sbn.key
+        // so old OTPs sitting in Google Messages/Gmail/WhatsApp stacks NEVER re-trigger or block new OTPs!
+        val unseenMessagingTexts: List<String>
+        val unseenTextLines: List<String>
+        val unseenBigText: String
+        val unseenText: String
+        val unseenExtras: List<String>
+        synchronized(seenNotifLock) {
+            val seenSet = seenNotifMessagesByKey.getOrPut(notifKey) { LinkedHashSet() }
+            fun markToken(token: String): Boolean {
+                val added = seenSet.add(token)
+                if (seenSet.size > 200) {
+                    val it = seenSet.iterator()
+                    if (it.hasNext()) { it.next(); it.remove() }
+                }
+                return added
+            }
+            unseenMessagingTexts = messagingItems.filter { markToken(it.token) }.map { it.text }
+            unseenTextLines = textLinesList.filter { markToken("line:${it.trim()}") }
+            unseenBigText = if (bigText.isNotBlank() && markToken("txt:${bigText.trim()}")) bigText else ""
+            unseenText = if (text.isNotBlank() && markToken("txt:${text.trim()}")) text else ""
+            unseenExtras = extraUnhandledList.filter { markToken("ext:$it") }
+        }
+
+        val ticker = sbn.notification.tickerText?.toString() ?: ""
+        val unseenBuilder = StringBuilder()
+        if (ticker.isNotBlank()) unseenBuilder.append(ticker).append("\n")
+        if (title.isNotBlank()) unseenBuilder.append(title).append("\n")
+        if (unseenText.isNotBlank()) unseenBuilder.append(unseenText).append("\n")
+        if (unseenBigText.isNotBlank() && unseenBigText != unseenText) unseenBuilder.append(unseenBigText).append("\n")
+        for (m in unseenMessagingTexts) unseenBuilder.append(m).append("\n")
+        for (l in unseenTextLines) unseenBuilder.append(l).append("\n")
+        if (subText.isNotBlank() && subText != title) unseenBuilder.append(subText).append("\n")
+        if (summaryText.isNotBlank() && summaryText != title) unseenBuilder.append(summaryText).append("\n")
+        if (conversationTitle.isNotBlank() && conversationTitle != title) unseenBuilder.append(conversationTitle).append("\n")
+        for (ex in unseenExtras) unseenBuilder.append(ex).append("\n")
+
+        val hasNewContent = unseenMessagingTexts.isNotEmpty() || unseenTextLines.isNotEmpty() ||
+            unseenBigText.isNotBlank() || unseenText.isNotBlank() || unseenExtras.isNotEmpty()
+        if (!hasNewContent && actionTitles.isEmpty()) return
+
+        val unseenFullText = unseenBuilder.toString().trim()
+        if (unseenFullText.isBlank() && title.isBlank()) return
 
         val isTruecaller = lowerPkg.contains("truecaller")
         val isSmsApp = !isTruecaller && !lowerPkg.contains("securesms") && (lowerPkg.contains("messaging") || lowerPkg.contains("mms") ||
             lowerPkg.contains("sms") || lowerPkg.contains("telephony"))
 
-        // Snapshot immutable strings and offload extraction/DB/network off the Main Thread immediately
-        // so NotificationListenerService never stalls SystemUI or hits ANR.
-        val capturedFullText = fullText
+        val capturedFullText = unseenFullText
         val capturedTitle = title
-        val capturedText = text
-        val capturedBigText = bigText
+        val capturedText = unseenText
+        val capturedBigText = unseenBigText
         val capturedSubText = subText
         val capturedConversationTitle = conversationTitle
-        val capturedMessagingTexts = messagingTexts.toList()
-        val capturedTextLines = textLinesList.toList()
+        val capturedMessagingTexts = unseenMessagingTexts
+        val capturedTextLines = unseenTextLines
         val capturedActionTitles = actionTitles.toList()
         val nowMs = System.currentTimeMillis()
 
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        val wakeLock = try {
+            powerManager?.newWakeLock(
+                android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                "OtpSync:NotifIntake"
+            )?.apply {
+                setReferenceCounted(false)
+                acquire(15_000L)
+            }
+        } catch (_: Exception) { null }
+
         scope.launch {
             try {
+                val appName = resolveSourceLabel(packageName)
                 com.opensourcebhaiya.otpsync.utils.FileLogger.log(
                     this@OtpNotificationListenerService,
-                    "Notification Received - Pkg: $packageName, TitleLen: ${capturedTitle.length}, TextLen: ${capturedFullText.length}, MessagingCount: ${capturedMessagingTexts.size}, ActionsCount: ${capturedActionTitles.size}"
+                    "Notification Received - Pkg: $packageName, TitleLen: ${capturedTitle.length}, UnseenLen: ${capturedFullText.length}, UnseenMsgCount: ${capturedMessagingTexts.size}, UnseenLines: ${capturedTextLines.size}"
                 )
 
                 var resolvedSender = capturedTitle.takeIf { it.isNotBlank() }
@@ -321,6 +364,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     ?: if (isSmsApp) "SMS" else packageName
 
                 var extractedOtp: com.opensourcebhaiya.otpsync.data.ExtractionResult? = null
+                var extractedVia = ""
                 val evaluatedTexts = HashSet<String>(8)
 
                 fun tryExtractDistinct(candidateText: String?, logSource: String): com.opensourcebhaiya.otpsync.data.ExtractionResult? {
@@ -329,6 +373,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     if (!evaluatedTexts.add(trimmed)) return null
                     val res = OtpExtractor.extractOtp(this@OtpNotificationListenerService, resolvedSender, trimmed, null, nowMs)
                     if (res != null) {
+                        extractedVia = logSource
                         com.opensourcebhaiya.otpsync.utils.FileLogger.log(
                             this@OtpNotificationListenerService,
                             "Found OTP in $logSource (length: ${res.code.length})"
@@ -337,9 +382,9 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     return res
                 }
 
-                // 1a. Check MessagingStyle chat messages (newest message first!) - Handles Google Messages & WhatsApp
+                // 1a. Unseen MessagingStyle messages (already sorted newest-first!)
                 if (capturedMessagingTexts.isNotEmpty()) {
-                    for (mText in capturedMessagingTexts.asReversed()) {
+                    for (mText in capturedMessagingTexts) {
                         val res = tryExtractDistinct(mText, "messagingText")
                         if (res != null) {
                             extractedOtp = res
@@ -348,7 +393,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     }
                 }
 
-                // 1b. Check bigText & text
+                // 1b. Unseen bigText & text
                 if (extractedOtp == null) {
                     extractedOtp = tryExtractDistinct(capturedBigText, "bigText")
                 }
@@ -356,10 +401,10 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     extractedOtp = tryExtractDistinct(capturedText, "text")
                 }
 
-                // 2. Check individual lines (handles Gmail, Outlook, grouped summaries)
+                // 2. Unseen InboxStyle lines (Gmail puts newest email at index 0; evaluate forward first)
                 if (extractedOtp == null && capturedTextLines.isNotEmpty()) {
-                    for (lineStr in capturedTextLines.asReversed()) {
-                        val res = tryExtractDistinct(lineStr, "grouped line")
+                    for (lineStr in capturedTextLines) {
+                        val res = tryExtractDistinct(lineStr, "inbox line")
                         if (res != null) {
                             extractedOtp = res
                             val lineSender = extractSenderFromLine(lineStr)
@@ -371,7 +416,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     }
                 }
 
-                // 3. Check notification quick-actions (e.g. "Copy 888618", "Copy OTP 888618")
+                // 3. Action buttons (e.g. "Copy 888618")
                 if (extractedOtp == null && capturedActionTitles.isNotEmpty()) {
                     for (aTitle in capturedActionTitles) {
                         val res = tryExtractDistinct(aTitle, "action button")
@@ -382,14 +427,16 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     }
                 }
 
-                // 4. Fallback to fullText evaluated as a whole (deduplicated against previously checked strings)
+                // 4. Combined unseen notification body fallback
                 if (extractedOtp == null && capturedFullText.isNotBlank() && evaluatedTexts.add(capturedFullText) && capturedFullText.any { it.isDigit() }) {
-                    extractedOtp = OtpExtractor.extractOtp(this@OtpNotificationListenerService, resolvedSender, capturedFullText, null, nowMs)
+                    val res = OtpExtractor.extractOtp(this@OtpNotificationListenerService, resolvedSender, capturedFullText, null, nowMs)
+                    if (res != null) {
+                        extractedOtp = res
+                        extractedVia = "combined unseen text"
+                    }
                 }
 
-                val appName = resolveSourceLabel(packageName)
-
-                // Resolve clean company sender if title is a generic group counter (e.g. "2 new messages", "3 unread emails")
+                // Resolve clean company sender if title is a generic group counter
                 if (isGenericGroupTitle(resolvedSender)) {
                     val betterSender = capturedConversationTitle.takeIf { it.isNotBlank() && !isGenericGroupTitle(it) }
                         ?: capturedSubText.takeIf { it.isNotBlank() && !isGenericGroupTitle(it) }
@@ -408,6 +455,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
                 }
 
                 if (extractedOtp != null) {
+                    settingsManager.recordExtractionOutcome(true)
                     val safeResolvedSender = com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(resolvedSender)
                     val safeChannelLog = com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(finalAccountName)
                     Log.d("OtpNotification", "Found OTP of length ${extractedOtp.code.length} from $packageName (Sender: $safeResolvedSender)")
@@ -415,13 +463,31 @@ class OtpNotificationListenerService : NotificationListenerService() {
                         this@OtpNotificationListenerService,
                         "[NOTIF_SUCCESS] Extracted OTP (Length: ${extractedOtp.code.length}) from $packageName (Sender: $safeResolvedSender, Channel: $safeChannelLog)"
                     )
-                    handleExtractedOtp(extractedOtp, resolvedSender, finalAccountName, packageName, capturedFullText)
+                    handleExtractedOtp(extractedOtp, resolvedSender, finalAccountName, packageName, capturedFullText, nowMs, extractedVia)
                 } else {
                     val isRedacted = capturedFullText.contains("Sensitive notification content hidden") || capturedTitle.contains("Sensitive notification content hidden")
                     if (isRedacted) {
                         com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "REDACTION DETECTED! OS blocked notification content (Android 15+ restricted). Pkg: $packageName")
                     }
+                    val looksOtpCandidate = capturedFullText.any { it.isDigit() } &&
+                        Regex("(?i)\\b(?:otp|aotp|verification|security code|passcode|c[oó]digo|code|ओटीपी)\\b").containsMatchIn(capturedFullText)
+                    if (looksOtpCandidate) {
+                        settingsManager.recordExtractionOutcome(false)
+                    }
                     com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "[NOTIF_FAIL] No OTP recognized in notification from $packageName (length: ${capturedFullText.length})")
+                    com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.record(
+                        com.opensourcebhaiya.otpsync.utils.OtpTraceEvent(
+                            channel = finalAccountName,
+                            sourcePackage = packageName,
+                            sender = com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(resolvedSender),
+                            messagePreview = com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.sanitizePreview(capturedFullText),
+                            stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.REJECTED,
+                            dedupStatus = "NONE",
+                            routeOutcome = if (isRedacted) "OS Redacted Notification" else "Not an OTP",
+                            reasonDetail = if (isRedacted) "Android hid sensitive notification content" else if (looksOtpCandidate) "Keyword seen but no valid code matched" else "Ignored normal notification",
+                            latencyMs = System.currentTimeMillis() - nowMs
+                        )
+                    )
                     if (isSmsApp && com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS) {
                         trySmsInboxFallback(packageName, delayMs = if (isRedacted) 1000 else 500)
                     }
@@ -429,6 +495,12 @@ class OtpNotificationListenerService : NotificationListenerService() {
             } catch (t: Throwable) {
                 Log.e("OtpNotification", "Error processing notification from $packageName", t)
                 com.opensourcebhaiya.otpsync.utils.FileLogger.logError(this@OtpNotificationListenerService, "OtpNotification", "Error processing notification from $packageName", t)
+            } finally {
+                try {
+                    if (wakeLock?.isHeld == true) {
+                        wakeLock.release()
+                    }
+                } catch (_: Exception) {}
             }
         }
     }
@@ -507,30 +579,79 @@ class OtpNotificationListenerService : NotificationListenerService() {
         return false
     }
 
-    private fun handleExtractedOtp(extractedOtp: com.opensourcebhaiya.otpsync.data.ExtractionResult, senderName: String, finalAccountName: String, packageName: String, messageBody: String = "") {
+    private fun handleExtractedOtp(
+        extractedOtp: com.opensourcebhaiya.otpsync.data.ExtractionResult,
+        senderName: String,
+        finalAccountName: String,
+        packageName: String,
+        messageBody: String = "",
+        evalStartMs: Long = System.currentTimeMillis(),
+        extractedVia: String = "notification"
+    ) {
         val otpCode = extractedOtp.code
         val status = com.opensourcebhaiya.otpsync.utils.OtpCache.checkNotificationArrival(otpCode, senderName, packageName, finalAccountName)
+        val safeSender = com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(senderName)
+        val nowMs = System.currentTimeMillis()
+        val defaultExpiry = nowMs + 10 * 60 * 1000L
+        val validExpiry = extractedOtp.expiresAt?.takeIf { it >= nowMs + 25_000L } ?: defaultExpiry
+        val expirySummary = com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.formatExpirySummary(extractedOtp.expiresAt, evalStartMs)
 
         if (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.SAME_SMS_DUPLICATE) {
             com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "SMS app notification for already-captured SMS OTP [hidden] suppressed.")
             Log.d("OtpNotification", "SMS app notification for already-captured SMS OTP [hidden] suppressed.")
+            com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.record(
+                com.opensourcebhaiya.otpsync.utils.OtpTraceEvent(
+                    channel = finalAccountName,
+                    sourcePackage = packageName,
+                    sender = safeSender,
+                    messagePreview = com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.sanitizePreview(messageBody, otpCode),
+                    stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.SUPPRESSED,
+                    maskedCode = com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.maskCodeForDisplay(otpCode),
+                    codeLength = otpCode.length,
+                    expirySummary = expirySummary,
+                    dedupStatus = status.name,
+                    routeOutcome = "Suppressed duplicate (<5s)",
+                    reasonDetail = "Already processed via $extractedVia",
+                    latencyMs = System.currentTimeMillis() - evalStartMs
+                )
+            )
             return
         }
 
         if (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.SIMULTANEOUS_BURST) {
             com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Dual arrival OTP [hidden] from $finalAccountName merged.")
             Log.d("OtpNotification", "Dual arrival OTP [hidden] from $finalAccountName merged.")
-            
+
             val allSources = com.opensourcebhaiya.otpsync.utils.OtpCache.getSourcesForCode(otpCode)
             val channelText = if (allSources.size > 1) allSources.joinToString(" + ") else finalAccountName
-            com.opensourcebhaiya.otpsync.utils.ToastManager.show(this, "Same OTP also arrived on $channelText", android.widget.Toast.LENGTH_SHORT)
+            val lang = settingsManager.getAppLanguage()
+            com.opensourcebhaiya.otpsync.utils.ToastManager.show(
+                this,
+                "${com.opensourcebhaiya.otpsync.data.AppStrings.get("same_otp_arrived_prefix", lang)} $channelText",
+                android.widget.Toast.LENGTH_SHORT
+            )
 
-            // Update Room Database to merge account labels (e.g. "SMS" -> "SMS + Truecaller + Gmail")
-            scope.launch {
+            com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.record(
+                com.opensourcebhaiya.otpsync.utils.OtpTraceEvent(
+                    channel = finalAccountName,
+                    sourcePackage = packageName,
+                    sender = safeSender,
+                    messagePreview = com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.sanitizePreview(messageBody, otpCode),
+                    stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.BURST_MERGED,
+                    maskedCode = com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.maskCodeForDisplay(otpCode),
+                    codeLength = otpCode.length,
+                    expirySummary = expirySummary,
+                    dedupStatus = status.name,
+                    routeOutcome = "Merged channels: $channelText",
+                    reasonDetail = "Matched in $extractedVia",
+                    latencyMs = System.currentTimeMillis() - evalStartMs
+                )
+            )
+
+            // Update Room Database to merge account labels & silently inform Chrome PC in-place
+            scope.launch(Dispatchers.IO) {
                 try {
                     val db = AppDatabase.getDatabase(this@OtpNotificationListenerService)
-                    val defaultExpiry = System.currentTimeMillis() + 10 * 60 * 1000L
-                    val validExpiry = extractedOtp.expiresAt?.takeIf { it > System.currentTimeMillis() + 30_000L } ?: defaultExpiry
                     AppDatabase.insertMutex.withLock {
                         val existing = db.otpDao().getOtpByCodeRecent(otpCode, System.currentTimeMillis() - 10 * 60 * 1000L)
                         if (existing != null) {
@@ -547,7 +668,8 @@ class OtpNotificationListenerService : NotificationListenerService() {
                                 existingParts.add(cleanNewSource)
                             }
                             val mergedAccount = existingParts.distinct().joinToString(" + ")
-                            val updated = existing.copy(account = mergedAccount, receivedAt = System.currentTimeMillis())
+                            val betterExpiry = if (extractedOtp.expiresAt != null) validExpiry else existing.expiresAt
+                            val updated = existing.copy(account = mergedAccount, expiresAt = betterExpiry, receivedAt = System.currentTimeMillis())
                             db.otpDao().updateOtp(updated)
                         } else {
                             db.otpDao().insertOtp(OtpEntity(
@@ -563,8 +685,26 @@ class OtpNotificationListenerService : NotificationListenerService() {
                             ))
                         }
                     }
+
+                    // Delay slightly so primary arrival SSE settles before pushing silent in-place channel merge to Chrome
+                    val keys = settingsManager.getAllLinkedDeviceKeys()
+                    if (keys.isNotEmpty()) {
+                        kotlinx.coroutines.delay(450L)
+                        val fm = (applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
+                            ?: com.opensourcebhaiya.otpsync.data.FirebaseManager()
+                        val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(this@OtpNotificationListenerService)
+                        fm.broadcastOtp(
+                            otpCode = otpCode,
+                            sender = senderName,
+                            activeDeviceKeys = keys,
+                            expiresAt = validExpiry,
+                            isPhoneInteractive = isInteractive,
+                            messageBody = messageBody,
+                            burstChannels = channelText
+                        )
+                    }
                 } catch (e: Exception) {
-                    Log.e("OtpNotification", "Database merge failed", e)
+                    Log.e("OtpNotification", "Database/burst merge failed", e)
                 }
             }
             return
@@ -572,10 +712,28 @@ class OtpNotificationListenerService : NotificationListenerService() {
 
         val isResentDuplicate = (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.RESENT_SAME_CODE)
         if (isResentDuplicate) {
-            val safeSender = com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(senderName)
             com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Re-sent identical OTP [hidden] from $safeSender detected. Re-copying and broadcasting.")
             Log.d("OtpNotification", "Re-sent identical OTP [hidden] from $safeSender detected.")
         }
+
+        val traceId = UUID.randomUUID().toString()
+        com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.record(
+            com.opensourcebhaiya.otpsync.utils.OtpTraceEvent(
+                id = traceId,
+                channel = finalAccountName,
+                sourcePackage = packageName,
+                sender = safeSender,
+                messagePreview = com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.sanitizePreview(messageBody, otpCode),
+                stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.EXTRACTED,
+                maskedCode = com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.maskCodeForDisplay(otpCode),
+                codeLength = otpCode.length,
+                expirySummary = expirySummary,
+                dedupStatus = status.name,
+                routeOutcome = "Evaluating PC targets...",
+                reasonDetail = "Extracted via $extractedVia",
+                latencyMs = System.currentTimeMillis() - evalStartMs
+            )
+        )
 
         // 1. INSTANT Clipboard Copy (or tap-to-copy notification fallback if overlay is disabled on Android 10+)
         if (settingsManager.isClipboardCopyEnabled()) {
@@ -586,10 +744,6 @@ class OtpNotificationListenerService : NotificationListenerService() {
                 senderName
             )
         }
-
-        // 2. INSTANT Room Database Insertion & Firebase Cloud Broadcast
-        val defaultExpiry = System.currentTimeMillis() + 10 * 60 * 1000L
-        val validExpiry = extractedOtp.expiresAt?.takeIf { it > System.currentTimeMillis() + 30_000L } ?: defaultExpiry
 
         scope.launch(Dispatchers.IO) {
             val powerManager = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
@@ -663,13 +817,14 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     emptyList()
                 }
 
-                if (sentDeviceUuids.isNotEmpty()) {
+                val finalLatency = System.currentTimeMillis() - evalStartMs
+                val sentDeviceNames = if (sentDeviceUuids.isNotEmpty()) {
                     val currentTime = java.text.SimpleDateFormat("MMM dd, hh:mm a", java.util.Locale.getDefault()).format(java.util.Date())
                     for (deviceId in sentDeviceUuids) {
                         settingsManager.updateLinkedDeviceLastOtpTime(deviceId, currentTime)
                     }
-                    val sentDeviceNames = sentDeviceUuids.map { settingsManager.getLinkedDeviceName(it) }.distinct()
-                    val sentToDevicesString = sentDeviceNames.joinToString(", ")
+                    val names = sentDeviceUuids.map { settingsManager.getLinkedDeviceName(it) }.distinct()
+                    val sentToDevicesString = names.joinToString(", ")
 
                     // Update sentToDevices in Room Database
                     AppDatabase.insertMutex.withLock {
@@ -678,9 +833,25 @@ class OtpNotificationListenerService : NotificationListenerService() {
                             db.otpDao().updateOtp(currentEntry.copy(sentToDevices = sentToDevicesString))
                         }
                     }
+                    names
+                } else emptyList()
+
+                com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.updateById(traceId) { prev ->
+                    when {
+                        keys.isEmpty() -> prev.copy(stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.LOCAL_ONLY, routeOutcome = "No PC linked (Local Only)", latencyMs = finalLatency)
+                        sentDeviceNames.isNotEmpty() -> prev.copy(stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.DELIVERED, routeOutcome = "Sent -> ${sentDeviceNames.joinToString(", ")}", latencyMs = finalLatency)
+                        else -> prev.copy(stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.LOCAL_ONLY, routeOutcome = if (isInteractive) "Phone Active (Kept on Phone)" else "No active online PC (Local Only)", latencyMs = finalLatency)
+                    }
                 }
             } catch (e: Exception) {
                 Log.e("OtpNotification", "Room DB insert or Firebase broadcast failed", e)
+                com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.updateById(traceId) { prev ->
+                    prev.copy(
+                        stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.FAILED_PUSH,
+                        routeOutcome = "Error: ${e.message ?: "unknown"}",
+                        latencyMs = System.currentTimeMillis() - evalStartMs
+                    )
+                }
             } finally {
                 try {
                     if (wakeLock?.isHeld == true) {
@@ -737,89 +908,103 @@ class OtpNotificationListenerService : NotificationListenerService() {
         }
         val colonSplit = line.split(':')
         if (colonSplit.size > 1 && colonSplit[0].isNotBlank() && colonSplit[0].length < 40) {
-            return colonSplit[0].trim()
+            val prefix = colonSplit[0].trim()
+            val lower = prefix.lowercase()
+            if (!lower.contains("otp") && !lower.contains("code") && !lower.contains("pin") &&
+                !lower.contains("verification") && !lower.contains("passcode") && !lower.contains("security")) {
+                return prefix
+            }
         }
         return null
     }
 
-    private fun extractMessagingTexts(
+    private data class MessagingTextItem(
+        val text: String,
+        val timestampMs: Long,
+        val orderIdx: Int
+    ) {
+        val token: String get() = if (timestampMs > 0L) "ts:$timestampMs|${text.trim()}" else "msg:${text.trim()}"
+    }
+
+    private fun extractMessagingItems(
         notification: Notification,
         preExtractedCompat: androidx.core.app.NotificationCompat.MessagingStyle? = null
-    ): List<String> {
-        val list = mutableListOf<String>()
+    ): List<MessagingTextItem> {
+        val items = mutableListOf<MessagingTextItem>()
+        var seq = 0
 
-        // 1. AndroidX NotificationCompat.MessagingStyle (reuses pre-extracted instance when available)
+        // 1. Current active MessagingStyle messages ONLY (exclude historicMessages unless active messages are empty!)
         try {
             val compatStyle = preExtractedCompat
                 ?: androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
             if (compatStyle != null) {
-                for (msg in compatStyle.messages) {
-                    val t = msg.text?.toString()
-                    if (!t.isNullOrBlank()) list.add(t)
-                }
-                for (msg in compatStyle.historicMessages) {
-                    val t = msg.text?.toString()
-                    if (!t.isNullOrBlank()) list.add(t)
+                val activeMsgs = compatStyle.messages
+                val chosen = if (activeMsgs.isNotEmpty()) activeMsgs else compatStyle.historicMessages
+                for (msg in chosen) {
+                    val t = msg.text?.toString()?.trim()
+                    if (!t.isNullOrBlank()) {
+                        items.add(MessagingTextItem(t, msg.timestamp, seq++))
+                    }
                 }
             }
         } catch (_: Exception) {}
 
-        // 2. Framework extras (Notification.EXTRA_MESSAGES & Notification.EXTRA_HISTORIC_MESSAGES)
-        val extras = notification.extras ?: return list
-        val keys = listOf(
-            Notification.EXTRA_MESSAGES,
-            "android.messages",
-            Notification.EXTRA_HISTORIC_MESSAGES,
-            "android.messages.historic"
-        )
+        // 2. Framework EXTRA_MESSAGES / "android.messages" (only fall back to historic if active list is empty)
+        val extras = notification.extras
+        if (extras != null) {
+            val activeKeys = listOf(Notification.EXTRA_MESSAGES, "android.messages")
+            val historicKeys = listOf(Notification.EXTRA_HISTORIC_MESSAGES, "android.messages.historic")
 
-        for (k in keys) {
-            val raw = extras.get(k) ?: continue
-            val bundles = mutableListOf<android.os.Bundle>()
-            when (raw) {
-                is Array<*> -> {
-                    for (item in raw) {
-                        if (item is android.os.Bundle) bundles.add(item)
+            fun readMessageBundles(keys: List<String>) {
+                for (k in keys) {
+                    val raw = extras.get(k) ?: continue
+                    val bundles = mutableListOf<android.os.Bundle>()
+                    when (raw) {
+                        is Array<*> -> for (item in raw) { if (item is android.os.Bundle) bundles.add(item) }
+                        is Iterable<*> -> for (item in raw) { if (item is android.os.Bundle) bundles.add(item) }
                     }
-                }
-                is Iterable<*> -> {
-                    for (item in raw) {
-                        if (item is android.os.Bundle) bundles.add(item)
+                    if (bundles.isNotEmpty() && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                        try {
+                            val frameworkMessages = Notification.MessagingStyle.Message.getMessagesFromBundleArray(bundles.toTypedArray())
+                            for (m in frameworkMessages) {
+                                val t = m.text?.toString()?.trim()
+                                if (!t.isNullOrBlank()) {
+                                    items.add(MessagingTextItem(t, m.timestamp, seq++))
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    for (b in bundles) {
+                        val ts = b.getLong("time", 0L)
+                        val directText = (b.getCharSequence("text")?.toString()
+                            ?: b.getCharSequence("android.text")?.toString()
+                            ?: b.getCharSequence("body")?.toString()
+                            ?: b.getCharSequence("message")?.toString())?.trim()
+                        if (!directText.isNullOrBlank()) {
+                            items.add(MessagingTextItem(directText, ts, seq++))
+                        }
                     }
                 }
             }
 
-            // Framework Notification.MessagingStyle.Message (API 24+)
-            if (bundles.isNotEmpty() && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-                try {
-                    val frameworkMessages = Notification.MessagingStyle.Message.getMessagesFromBundleArray(bundles.toTypedArray())
-                    for (m in frameworkMessages) {
-                        val t = m.text?.toString()
-                        if (!t.isNullOrBlank()) list.add(t)
-                    }
-                } catch (_: Exception) {}
-            }
-
-            // Direct Bundle inspection
-            for (b in bundles) {
-                val directText = b.getCharSequence("text")?.toString()
-                    ?: b.getCharSequence("android.text")?.toString()
-                    ?: b.getCharSequence("body")?.toString()
-                    ?: b.getCharSequence("message")?.toString()
-                if (!directText.isNullOrBlank()) {
-                    list.add(directText)
-                }
-                for (subKey in b.keySet()) {
-                    if (subKey in listOf("text", "android.text", "body", "message", "time", "sender", "type", "uri")) continue
-                    val v = b.get(subKey)
-                    if (v is CharSequence && v.isNotBlank()) {
-                        list.add(v.toString())
-                    }
-                }
+            readMessageBundles(activeKeys)
+            if (items.isEmpty()) {
+                readMessageBundles(historicKeys)
             }
         }
 
-        return list.distinct()
+        // Deduplicate by message text + timestamp, ordered strictly NEWEST FIRST
+        val deduped = LinkedHashMap<String, MessagingTextItem>(items.size)
+        for (item in items) {
+            val existing = deduped[item.token]
+            if (existing == null || item.timestampMs > existing.timestampMs || item.orderIdx > existing.orderIdx) {
+                deduped[item.token] = item
+            }
+        }
+        return deduped.values.sortedWith(
+            compareByDescending<MessagingTextItem> { it.timestampMs }
+                .thenByDescending { it.orderIdx }
+        )
     }
 
     private fun extractTextLines(extras: android.os.Bundle?): List<String> {

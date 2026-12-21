@@ -108,37 +108,44 @@ object ToastManager {
         }
 
         try {
+            val lang = com.opensourcebhaiya.otpsync.data.SettingsManager(appContext).getAppLanguage()
             val channelId = "otp_copy_actions"
             val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
                     channelId,
-                    "Instant OTP Copy Alerts",
+                    com.opensourcebhaiya.otpsync.data.AppStrings.get("copy_notif_channel_name", lang),
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "One-tap copy alert when Display Over Other Apps is off"
+                    description = com.opensourcebhaiya.otpsync.data.AppStrings.get("copy_notif_channel_desc", lang)
                     setShowBadge(false)
                 }
                 manager.createNotificationChannel(channel)
             }
+            val requestCode = (otpCode.hashCode() and 0x7FFF) + 100
             val pendingIntent = PendingIntent.getActivity(
                 appContext,
-                (System.currentTimeMillis() and 0x7FFFFFFF).toInt(),
+                requestCode,
                 clipIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val safeTitle = if (senderName.isNotBlank()) "OTP from $senderName" else "New OTP Captured"
+            val safeTitle = if (senderName.isNotBlank()) {
+                "${com.opensourcebhaiya.otpsync.data.AppStrings.get("copy_notif_from_prefix", lang)} $senderName"
+            } else {
+                com.opensourcebhaiya.otpsync.data.AppStrings.get("copy_notif_default_title", lang)
+            }
             val notif = NotificationCompat.Builder(appContext, channelId)
                 .setSmallIcon(com.opensourcebhaiya.otpsync.R.drawable.ic_launcher_foreground)
                 .setContentTitle(safeTitle)
-                .setContentText("Tap Copy to place code on your clipboard")
+                .setContentText(com.opensourcebhaiya.otpsync.data.AppStrings.get("copy_notif_body", lang))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
                 .setTimeoutAfter(120_000L)
                 .setContentIntent(pendingIntent)
-                .addAction(0, "Copy OTP", pendingIntent)
+                .addAction(0, com.opensourcebhaiya.otpsync.data.AppStrings.get("copy_otp_btn", lang), pendingIntent)
                 .build()
-            manager.notify(2049, notif)
+            val notifId = 2049 + (otpCode.hashCode() and 0x7FF)
+            manager.notify(notifId, notif)
         } catch (_: Exception) {}
     }
 

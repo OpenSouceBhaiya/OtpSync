@@ -150,9 +150,17 @@ fun HomeScreen(
         // Only check once per session, delay slightly so UI renders first
         kotlinx.coroutines.delay(3000)
         try {
-            val url = java.net.URL("https://raw.githubusercontent.com/OpenSouceBhaiya/OtpSync/main/version.json")
             val json = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                url.readText()
+                val conn = (java.net.URL("https://raw.githubusercontent.com/OpenSouceBhaiya/OtpSync/main/version.json").openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 4000
+                    readTimeout = 4000
+                    requestMethod = "GET"
+                }
+                try {
+                    if (conn.responseCode in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else ""
+                } finally {
+                    conn.disconnect()
+                }
             }
             val versionMatch = Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(json)
             val apkUrlMatch = Regex("\"apkUrl\"\\s*:\\s*\"([^\"]+)\"").find(json)
@@ -176,19 +184,19 @@ fun HomeScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = Color(0xFFE2C4FF), modifier = Modifier.size(28.dp))
                     Spacer(modifier = Modifier.width(12.dp))
-                    Text("Update Available!", fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("update_available", currentLang), fontWeight = FontWeight.Bold, color = Color.White)
                 }
             },
             text = {
                 Column {
                     Text(
-                        "OTP Sync $latestVersion is out! 🎉",
+                        String.format(com.opensourcebhaiya.otpsync.data.AppStrings.get("update_out_fmt", currentLang), latestVersion),
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFE2C4FF)
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        "A new and improved version is ready for you. Update now to get the latest bug fixes, improvements, and new features.",
+                        com.opensourcebhaiya.otpsync.data.AppStrings.get("update_desc", currentLang),
                         color = Color.LightGray
                     )
                 }
@@ -206,12 +214,12 @@ fun HomeScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE2C4FF))
                 ) {
-                    Text("Update Now", color = Color.Black, fontWeight = FontWeight.Bold)
+                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("update_now", currentLang), color = Color.Black, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showUpdateDialog = false }) {
-                    Text("Later", color = Color.LightGray)
+                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("later_btn", currentLang), color = Color.LightGray)
                 }
             },
             containerColor = Color(0xFF1E1926)
@@ -231,20 +239,20 @@ fun HomeScreen(
         val missingPerms = buildList {
             if (!isNotificationAccessGranted) add(PermInfo(
                 icon = Icons.Default.Notifications,
-                title = "Notification Access",
-                desc = "Required to capture OTPs from all apps. Without this, no OTPs can be extracted.",
+                title = com.opensourcebhaiya.otpsync.data.AppStrings.get("notification_access_title", currentLang),
+                desc = com.opensourcebhaiya.otpsync.data.AppStrings.get("perm_notif_desc", currentLang),
                 highlightTarget = "notifications"
             ))
             if (!canDrawOverlays) add(PermInfo(
                 icon = Icons.Default.Layers,
-                title = "Display Over Other Apps",
-                desc = "Optional but recommended to auto-copy OTPs silently in the background. Otherwise a tap-to-copy notification is shown.",
+                title = com.opensourcebhaiya.otpsync.data.AppStrings.get("perm_overlay_title", currentLang),
+                desc = com.opensourcebhaiya.otpsync.data.AppStrings.get("perm_overlay_desc", currentLang),
                 highlightTarget = "overlay"
             ))
             if (isSmsDeclaredInManifest && !isSmsPermissionValid) add(PermInfo(
                 icon = Icons.Default.Sms,
-                title = "SMS Permission",
-                desc = "Required to extract OTPs from SMS messages (bank OTPs, carrier messages).",
+                title = com.opensourcebhaiya.otpsync.data.AppStrings.get("perm_sms_title", currentLang),
+                desc = com.opensourcebhaiya.otpsync.data.AppStrings.get("perm_sms_desc", currentLang),
                 highlightTarget = "sms"
             ))
         }
@@ -270,9 +278,9 @@ fun HomeScreen(
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
-                            Text("Action Required",
+                            Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("action_required", currentLang),
                                 color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                            Text("${missingPerms.size} permission${if (missingPerms.size != 1) "s" else ""} missing",
+                            Text(String.format(com.opensourcebhaiya.otpsync.data.AppStrings.get("permissions_missing_fmt", currentLang), missingPerms.size),
                                 color = Color(0xFFFF6B35), fontSize = 12.sp)
                         }
                     }
@@ -280,7 +288,7 @@ fun HomeScreen(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            "OTP Sync needs these permissions to extract and copy OTPs automatically:",
+                            com.opensourcebhaiya.otpsync.data.AppStrings.get("perm_required_intro", currentLang),
                             color = Color(0xFF9E9E9E), fontSize = 13.sp, lineHeight = 18.sp
                         )
                         Spacer(modifier = Modifier.height(2.dp))
@@ -325,7 +333,7 @@ fun HomeScreen(
                                                 }
                                                 .padding(horizontal = 12.dp, vertical = 5.dp)
                                         ) {
-                                            Text("Fix Now →", color = Color.Black,
+                                            Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("fix_now_arrow", currentLang), color = Color.Black,
                                                 fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                         }
                                     }
@@ -344,7 +352,7 @@ fun HomeScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE2C4FF)),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text("Fix All in Settings", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("fix_all_settings", currentLang), color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                     }
                 },
@@ -354,7 +362,7 @@ fun HomeScreen(
                         com.opensourcebhaiya.otpsync.AppState.permissionPromptSnoozeUntilMs = System.currentTimeMillis() + (15 * 60 * 1000L)
                         snoozeTrigger++
                     }) {
-                        Text("Remind Me Later", color = Color(0xFF9E9E9E), fontSize = 13.sp)
+                        Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("remind_later", currentLang), color = Color(0xFF9E9E9E), fontSize = 13.sp)
                     }
                 },
                 containerColor = Color(0xFF1E1828),
@@ -503,13 +511,15 @@ fun HomeScreen(
                                     IconButton(
                                         onClick = { 
                                             if (isSyncEnabled) {
-                                                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-                                                val activeNetwork = cm.activeNetwork
-                                                val capabilities = cm.getNetworkCapabilities(activeNetwork)
-                                                if (capabilities != null && (capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) || capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) || capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET))) {
+                                                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                                                val capabilities = cm?.getNetworkCapabilities(cm.activeNetwork)
+                                                val hasInternet = capabilities != null &&
+                                                    capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                                                    capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                                                if (hasInternet) {
                                                     viewModel.fetchOtps()
                                                 } else {
-                                                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "No internet connection available.", android.widget.Toast.LENGTH_LONG)
+                                                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, com.opensourcebhaiya.otpsync.data.AppStrings.get("no_internet_toast", currentLang), android.widget.Toast.LENGTH_LONG)
                                                 }
                                             }
                                         },
@@ -547,20 +557,34 @@ fun HomeScreen(
                             val minutes = seconds / 60
                             val hours = minutes / 60
                             if (hours >= 24) {
-                                Pair("System Ready", "Listening for incoming OTPs")
+                                Pair(
+                                    com.opensourcebhaiya.otpsync.data.AppStrings.get("system_ready", currentLang),
+                                    com.opensourcebhaiya.otpsync.data.AppStrings.get("listening_otps", currentLang)
+                                )
                             } else {
+                                val hrUnit = com.opensourcebhaiya.otpsync.data.AppStrings.get("ago_hr", currentLang)
+                                val minUnit = com.opensourcebhaiya.otpsync.data.AppStrings.get("ago_min", currentLang)
                                 val agoText = if (hours > 0) {
-                                    val remMin = minutes % 60
-                                    if (remMin > 0) "$hours hr $remMin min ago" else "$hours hr ago"
+                                    "$hours $hrUnit"
                                 } else if (minutes > 0) {
-                                    "$minutes min ago"
+                                    "$minutes $minUnit"
                                 } else {
-                                    "Just now"
+                                    com.opensourcebhaiya.otpsync.data.AppStrings.get("just_now", currentLang)
                                 }
-                                Pair("Last OTP: $agoText", "Notification engine active")
+                                val lastPrefix = com.opensourcebhaiya.otpsync.data.AppStrings.get("last_otp_prefix", currentLang)
+                                val formattedTitle = try {
+                                    if (lastPrefix.contains("%s")) String.format(lastPrefix, agoText) else "$lastPrefix $agoText"
+                                } catch (_: Exception) { "$lastPrefix $agoText" }
+                                Pair(
+                                    formattedTitle,
+                                    com.opensourcebhaiya.otpsync.data.AppStrings.get("notification_engine_active", currentLang)
+                                )
                             }
                         } else {
-                            Pair("System Ready", "Waiting for incoming OTPs")
+                            Pair(
+                                com.opensourcebhaiya.otpsync.data.AppStrings.get("system_ready", currentLang),
+                                com.opensourcebhaiya.otpsync.data.AppStrings.get("waiting_otps", currentLang)
+                            )
                         }
                         
                         Text(titleText, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
@@ -586,7 +610,7 @@ fun HomeScreen(
                     StatCard(
                         modifier = Modifier.weight(1f),
                         title = com.opensourcebhaiya.otpsync.data.AppStrings.get("stat_success_rate", currentLang),
-                        value = "99.9%",
+                        value = settingsViewModel.getRealSuccessRate(allOtps.size),
                         subtext = com.opensourcebhaiya.otpsync.data.AppStrings.get("stat_extraction", currentLang),
                         icon = Icons.Default.CheckCircle
                     )
@@ -604,12 +628,12 @@ fun HomeScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.Warning, contentDescription = "Error", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(48.dp))
                             Spacer(modifier = Modifier.height(16.dp))
-                            Text("Oops! Something went wrong.", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("oops_error", currentLang), color = Color.White, fontWeight = FontWeight.Bold)
                             Spacer(modifier = Modifier.height(8.dp))
                             Text((uiState as OtpUiState.Error).message, color = MaterialTheme.colorScheme.error, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                             Spacer(modifier = Modifier.height(16.dp))
                             Button(onClick = { viewModel.fetchOtps() }) {
-                                Text("Retry")
+                                Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("retry_btn", currentLang))
                             }
                         }
                     }

@@ -22,7 +22,10 @@ object OtpExtractor {
         "code to log in", "code to verify", "code valid", "valid code", "your code is", "your code:", "pin is",
         "your pin", "secret pin", "temporary password", "delivery otp", "pickup otp",
         "verification pin", "security pin", "login otp", "signin otp", "sign-in otp", "verification otp",
-        "security otp", "bank otp", "transaction otp", "copy otp", "copy code", "copy",
+        "security otp", "bank otp", "transaction otp", "copy otp", "copy code", "copy pin",
+        "account verification", "account verification code", "verify your account", "verify your access",
+        "here's your security code", "here is your security code", "here's your verification code", "here is your verification code",
+        "security request", "verification pin",
         "login pin", "auth pin", "passcode is", "one-time pin", "one time pin", "temporary pin",
         "2fa code", "2-factor code", "two-factor", "two factor", "mfa code", "multi-factor",
         "here is your code", "here is your otp", "uber code", "uber otp",
@@ -117,6 +120,7 @@ object OtpExtractor {
     private val proximityKeywords = listOf(
         "otp", "aotp", "code", "pin", "passcode", "código", "codigo", "clave", "schlüssel", "пароль",
         "codice", "kodu", "kodunuz", "şifre", "şifreniz", "رمز", "كود", "코드", "번호", "コード", "குறியீடு", "కోడ్", "কোড", "કોડ",
+        "battle.net", "battlenet", "blizzard", "verification",
         "flipkart", "amazon", "swiggy", "zomato", "meesho", "myntra", "snapdeal", "nykaa",
         "paytm", "phonepe", "gpay", "razorpay", "juspay", "hdfc", "sbi", "icici", "axis", "kotak",
         "uber", "ola", "rapido", "zippay", "blinkit", "bigbasket", "dunzo", "netflix", "microsoft",
@@ -205,7 +209,7 @@ object OtpExtractor {
     private val slashPhoneRegex = Regex("\\d{4,11}\\s*/\\s*\\d{4,11}")
     private val pendingOtpInReceiptRegex = Regex("(?i)\\b(?:use|enter)?\\s*(?:an?\\s+)?otp\\s*[:=]?\\s*\\d{4,8}\\b")
     private val dateTimestampFileRegex = Regex("202[0-9][-_.]?(?:0[1-9]|1[0-2])[-_.]?(?:0[1-9]|[12][0-9]|3[01])[-_.]?(\\d{6})\\b")
-    private val webOtpSuffixRegex = Regex("(?i)@[a-zA-Z0-9.-]+\\s+#$")
+    private val webOtpSuffixRegex = Regex("(?iu)@[\\p{L}\\p{M}\\p{Nd}\\p{Cf}.-]+\\s+#$")
     private val hashtagPrefixRegex = Regex("#[A-Za-z0-9_-]*$")
 
     private val disclaimerStripRegex1 = Regex("(?i)(?:safe\\s+banking\\s+tip|security\\s+tip|safety\\s+tip|security\\s+advice|important\\s+notice|caution|disclaimer|warning|aviso\\s+de\\s+seguridad|waspada\\s+penipuan)[^.\\n\\r]*(?:never\\s+share|do\\s+not\\s+share|don'?t\\s+share|never\\s+disclose|never\\s+ask|never\\s+call|ne\\s+partagez\\s+pas|no\\s+comparta|jamás\\s+comparta|teilen\\s+sie\\s+nicht|geben\\s+sie\\s+niemals|nunca\\s+le\\s+solicitará|tidak\\s+pernah\\s+meminta|कभी\\s+भी\\s+शेयर\\s+न\\s+करें|साझा\\s+न\\s+करें)[^.\\n\\r]*[.!]?")
@@ -213,22 +217,36 @@ object OtpExtractor {
     private val couponStripRegex = Regex("(?i)\\b(?:coupon|promo|discount|voucher|referral)\\s+code\\b")
     private val numberCandidateRegex = Regex("(?<![0-9A-Za-z])([0-9]{4,10}|[A-Z0-9]{4,10})(?![0-9A-Za-z])")
 
-    private val expiryAbsolutePattern = Regex("(?i)(?:expires?\\s+at|valid\\s+(?:till|until))\\s+(\\d{1,2}):(\\d{2})")
+    private val expiryAbsolutePattern = Regex("(?iu)(?:expires?\\s+at|valid\\s+(?:till|until)|expira\\s+a\\s+las|valable\\s+jusqu['’]à|gültig\\s+bis|válido\\s+até|valido\\s+fino\\s+alle)\\s+(\\d{1,2}):(\\d{2})(?:\\s*(AM|PM|am|pm))?")
+    private val expiryUnitRegexStr = "(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|segundos?|secondes?|sekunden?|sek|secondi|секунд[уыа]?|сек|秒(?:钟|鐘)?|초|ثوانٍ?|ثانية|saniye|detik|सेकंड|सेकंद|সেকেন্ড(?:ের)?|సెకన్లు|సెకను|వినిమిషం|வினாடிகள்|விநாடிகள்|સેકંડ|સેકન્ડ|minutos?|minuti|minuten?|минуты?|минут[уы]?|мин|분|分(?:钟|鐘|間)?|دقائق|دقيقة|dakika|dk|menit|मिनट|मिनिटे?|মিনিট(?:ের)?|నిమిషాలు|నిమిషాల|నిమిషం|நிமிடங்கள்|நிமிடம்|મિનિટ|horas?|heures?|stunden?|std|ore|часа?|часов|ч|시간|時間|小时|小時|ساعات|ساعة|saat|jam|घंटे?|तास|ঘণ্টা(?:র)?|ঘন্টা(?:র)?|గంటలు|గంట|மணி|કલાક)(?![a-zA-Z\\p{L}])"
     private val expiryRelativePatterns = listOf(
-        Regex("(?i)expir(?:es?|ed|ing)\\s+in\\s+(\\d+)\\s*(second|sec|s|minute|min|m|hour|hr|h)s?"),
-        Regex("(?i)valid\\s+for\\s+(\\d+)\\s*(second|sec|s|minute|min|m|hour|hr|h)s?\\.?"),
-        Regex("(?i)(?:use|enter|verify|redeem)\\s+(?:it\\s+)?within\\s+(\\d+)\\s*(second|sec|s|minute|min|m|hour|hr|h)s?"),
-        Regex("(?i)(?:otp|code|pin)\\s+(?:is\\s+)?valid\\s+(\\d+)\\s*(second|sec|s|minute|min|m|hour|hr|h)s?"),
-        Regex("(?i)(\\d+)[- ]*(second|sec|s|minute|min|m|hour|hr|h)s?\\s+(?:otp|code|pin|password)"),
-        Regex("(?i)(?:this\\s+)?(?:code|otp|pin)\\s+(?:will\\s+)?(?:expire|expir)\\s+in\\s+(\\d+)\\s*(second|sec|s|minute|min|m|hour|hr|h)s?")
+        // English & universal numeric-before-unit patterns
+        Regex("(?iu)expir(?:es?|ed|ing)\\s+(?:in|within|after)\\s+(\\d+)\\s*$expiryUnitRegexStr"),
+        Regex("(?iu)valid\\s+(?:for|up\\s+to)\\s+(\\d+)\\s*$expiryUnitRegexStr"),
+        Regex("(?iu)(?:use|enter|verify|redeem|complete)\\s+(?:it\\s+|this\\s+code\\s+)?within\\s+(?:next\\s+)?(\\d+)\\s*$expiryUnitRegexStr"),
+        Regex("(?iu)(?:otp|code|pin|passcode)\\s+(?:is\\s+)?valid\\s+(?:for\\s+)?(\\d+)\\s*$expiryUnitRegexStr"),
+        Regex("(?iu)(\\d+)[- ]*$expiryUnitRegexStr\\s+(?:otp|code|pin|password|validity)"),
+        Regex("(?iu)(?:this\\s+)?(?:code|otp|pin|passcode|password)\\s+(?:will\\s+)?(?:expire|expir)\\s+(?:in|after)\\s+(\\d+)\\s*$expiryUnitRegexStr"),
+        // Spanish / Portuguese / Italian / French / German / Indonesian / Turkish / Russian
+        Regex("(?iu)(?:v[aá]lid[oa](?:\\s+(?:por|durante|para|per))?|validit[àa]|expira\\s+(?:em|en)|caduca\\s+en|valable(?:\\s+pendant)?|expire\\s+dans|gültig\\s+(?:für|fuer)|läuft\\s+ab\\s+in|berlaku(?:\\s+(?:selama|untuk))?|geçerlilik(?:\\s+süresi)?|geçerlidir|действителен(?:\\s+в\\s+течение)?|истекает\\s+через)\\s+(\\d+)\\s*$expiryUnitRegexStr"),
+        Regex("(?iu)(\\d+)\\s*$expiryUnitRegexStr\\s+(?:içinde\\s+geçerlidir|geçerlidir|berlaku|valable|gültig|valido|válido|válida)"),
+        // Hindi / Marathi / Bengali / Telugu / Tamil / Gujarati (unit after number + postpositions like तक/में/के लिए/मध्ये/पर्यंत/জন্য/లోపు/க்கு/માં)
+        Regex("(?iu)(\\d+)\\s*$expiryUnitRegexStr\\s*(?:के\\s+लिए|तक|में|बाद|पर्यंत|साठी|मध्ये|জন্য|এর\\s+জন্য|মধ্যে|లోపు|వరకు|కు|க்கு|உள்|માં|માટે|સુધી)?\\s*(?:वैध|मान्य|समाप्त|एक्सपायर|वैधता|वैध\\s+आहे|বৈধ|মেয়াদ|చెల్లుబాటు|செல்லுபடியாகும்|માન્ય)"),
+        Regex("(?iu)(?:केवल|अगले|फक्त|ಮಾತ್ರ|మరో|அடுத்த|માત્ર)\\s*(\\d+)\\s*$expiryUnitRegexStr"),
+        // Chinese / Japanese / Korean
+        Regex("(?iu)(\\d+)\\s*(分钟内|分鐘內|分钟|分鐘|秒钟内|秒钟|秒|小时|小時|分間|分以内|分|秒間|時間|분간|분\\s*이내|분\\s*동안|분|초\\s*이내|초|시간)\\s*(?:内|以内|이내|간|동안|有效|有効|유효)?"),
+        // Arabic
+        Regex("(?iu)(?:صالح(?:ة)?\\s+(?:لمدة|لـ)|ينتهي\\s+خلال|خلال)\\s+(\\d+)\\s*$expiryUnitRegexStr")
     )
+    private val expiryArabicDualMinuteRegex = Regex("(?:صالح(?:ة)?\\s+لمدة|خلال)\\s+(دقيقتين|دقيقتان)")
+    private val expiryArabicDualHourRegex = Regex("(?:صالح(?:ة)?\\s+لمدة|خلال)\\s+(ساعتين|ساعتان)")
 
     // ══════════════════════════════════════════════════════════════════════════════
     // PHASE 1: HIGH-CONFIDENCE ANCHOR MATCHING PATTERNS (Precompiled, ReDoS-safe)
     // ══════════════════════════════════════════════════════════════════════════════
     private val anchorPatterns = listOf(
         // 1. W3C WebOTP Standard format: "@example.com #123456" or "@domain.io #A3F92"
-        Regex("(?i)@[a-zA-Z0-9.-]+\\s+#([0-9A-Za-z]{4,10})\\b"),
+        Regex("(?iu)@[\\p{L}\\p{M}\\p{Nd}\\p{Cf}.-]+\\s+#([0-9A-Za-z]{4,10})\\b"),
 
         // 2. Google and platform prefixes: "G-123456", "FB-12345", "TW-123456", "WL-123456" (never preceded by #)
         Regex("(?i)(?<![#@\\w])(?:G|C|B|V|FB|TW|WL|GH|MS|VK|TG)[- ]([0-9]{4,8})\\b"),
@@ -239,12 +257,13 @@ object OtpExtractor {
         // 3. Steam Guard specifically: 5 uppercase letters/digits
         Regex("(?i)\\b(?:steam\\s+guard(?:\\s+(?:code|код|코드|コード|કોડ))?)\\s*(?:is|:|：|=|\u2013|-|\\s)\\s*([0-9A-Z]{5})\\b"),
 
-        // 4. Universal platform/service + OTP/code: "WhatsApp kodunuz: 829104", "Steam Guard 코드: 4LM7P", "Uber code: 4918"
+        // 4. Universal platform/service + OTP/code: "WhatsApp kodunuz: 829104", "Steam Guard 코드: 4LM7P", "Battle.net code: N2F6T6"
         // Uses (?<![\p{L}\p{Nd}]) instead of \b so non-ASCII service names (e.g. টেলিগ্রাম) match cleanly.
-        Regex("(?i)(?<![\\p{L}\\p{Nd}])(?:whatsapp|telegram|uber|rapido|netflix|apple|google|microsoft|steam\\s*guard|dana|korail|turkcell|vodafone|blutv|novo\\s*banco|t-bank|т-банк|тинькофф|ozon|spotify|zomato|swiggy|flipkart|amazon|meesho|tata\\s*neu|irctc|당근|코레일|ডিজிட்டল|ડિજિટલ|дигитал|টেলিগ্রাম|ടെலிகிராம்|టెలిగ్రామ్)\\s+(?:[\\p{L}'-]+\\s+){0,5}(?:code|otp|pin|passcode|kod(?:u|unuz)?|şifre(?:niz)?|codice|código|codigo|clave|senha|رمز|كود|код|пароль|कोड|কোড|కోడ్|குறியீடு|코드|コード|કોડ|પિન|વાપરો|ఉపయోగించండి|பயன்படுத்தவும்)(?:\\s+[^0-9\\s\\n\\r]{1,15}){0,2}[ \\t:=–\\-#।]{0,4}(\\d[0-9A-Za-z]{3,9})(?![0-9A-Za-z])"),
+        // Never allow non-numeric word-skip to eat the leading letter of an alphanumeric token containing digits (e.g. N2F6T6).
+        Regex("(?iu)(?<![\\p{L}\\p{Nd}])(?:whatsapp|telegram|uber|rapido|netflix|apple|google|microsoft|steam\\s*guard|battle\\.?net|blizzard|playstation|nintendo|riot|twitch|roblox|valve|stripe|coinbase|github|discord|dana|korail|turkcell|vodafone|blutv|novo\\s*banco|t-bank|т-банк|тинькофф|ozon|spotify|zomato|swiggy|flipkart|amazon|meesho|tata\\s*neu|irctc|당근|코레일|ডিজிட்டল|ડિજિટલ|дигитал|টেলিগ্রাম|ടെலிகிராம்|టెలిగ్రామ్)\\s+(?:[\\p{L}'-]+\\s+){0,5}(?:code|otp|pin|passcode|verification|kod(?:u|unuz)?|şifre(?:niz)?|codice|código|codigo|clave|senha|رمز|كود|код|пароль|कोड|কোড|కోడ్|குறியீடு|코드|コード|કોડ|પિન|વાપરો|ఉపయోగించండి|பயன்படுத்தவும்)(?:[ \\t]+(?!(?=[0-9A-Za-z]{4,10}(?![0-9A-Za-z]))[0-9A-Za-z]*\\d)[\\p{L}\\p{M}\\p{Pd}'.,-]{1,15}){0,2}(?:[ \\t]*[:=–\\-#।][ \\t]*|[ \\t]+|[ \\t]*\\r?\\n[ \\t]*)([0-9A-Za-z]{4,10})(?![0-9A-Za-z])"),
 
         // 4b. Universal code keyword + platform: "Kode WhatsApp: 829104", "Код WhatsApp: 829-104", "টেলিগ্রাম কোড: 49201"
-        Regex("(?i)(?<![\\p{L}\\p{Nd}])(?:code|otp|pin|passcode|kod(?:u|unuz)?|kode|şifre(?:niz)?|codice|código|codigo|clave|senha|mot\\s+de\\s+passe|رمز|كود|[Кк]од|[Пп]ароль|код|пароль|কোড|కోడ్|குறியீடு|코드|コード|કોડ)\\s+(?:(?:de|do|da|di|für|d'|para|для|for)\\s+(?:[\\p{L}]+\\s+)?){0,2}(?:whatsapp|telegram|uber|rapido|netflix|apple|google|microsoft|steam|dana|spotify|zomato|swiggy|flipkart|amazon|ozon|টেলিগ্রাম|ടെலிகிராம்|టెలిగ్రామ్)(?:\\s+[^0-9\\s\\n\\r]{1,15}){0,2}[ \\t:=–\\-#।]{0,4}(\\d[0-9A-Za-z]{3,9})(?![0-9A-Za-z])"),
+        Regex("(?iu)(?<![\\p{L}\\p{Nd}])(?:code|otp|pin|passcode|kod(?:u|unuz)?|kode|şifre(?:niz)?|codice|código|codigo|clave|senha|mot\\s+de\\s+passe|رمز|كود|[Кк]од|[Пп]ароль|код|пароль|কোড|కోడ్|குறியீடு|코드|コード|કોડ)\\s+(?:(?:de|do|da|di|für|d'|para|для|for)\\s+(?:[\\p{L}]+\\s+)?){0,2}(?:whatsapp|telegram|uber|rapido|netflix|apple|google|microsoft|steam|battle\\.?net|blizzard|discord|github|dana|spotify|zomato|swiggy|flipkart|amazon|ozon|টেলিগ্রাম|ടെலிகிராம்|టెలిగ్రామ్)(?:[ \\t]+(?!(?=[0-9A-Za-z]{4,10}(?![0-9A-Za-z]))[0-9A-Za-z]*\\d)[\\p{L}\\p{M}\\p{Pd}'.,-]{1,15}){0,2}(?:[ \\t]*[:=–\\-#।][ \\t]*|[ \\t]+|[ \\t]*\\r?\\n[ \\t]*)([0-9A-Za-z]{4,10})(?![0-9A-Za-z])"),
 
         // 4c. Digits followed by use/action in Indian & Asian & Turkish languages
         Regex("(?i)(?<![\\p{L}\\p{Nd}])([0-9A-Za-z]{4,10})(?:\\s+[^\\d\\s\\n\\r]{1,15}){0,3}\\s+(?:பயன்படுத்தவும்|ఉపయోగించండి|વાપરો|વાપરા|ব্যবহার\\s+করুন|사용하세요|kodunu\\s+kullan(?:ın)?|kodunu\\s+kuryeye)(?![\\p{L}\\p{Nd}])"),
@@ -262,20 +281,20 @@ object OtpExtractor {
         // 5b. Simpler reverse: "256587 is your OTP" / "123456 is the OTP" / "4829 is your Uber code"
         Regex("(?i)\\b([0-9A-Za-z]{4,10})\\s+is\\s+(?:(?:your|the|an?)\\s+)?(?:[A-Za-z0-9_-]{1,20}\\s+)?(?:a?otp|one[- ]time(?:\\s+password|\\s+code)?|verification(?:\\s+code)?|security(?:\\s+code)?|login(?:\\s+otp)?|access(?:\\s+code)?|code|password|passcode|pin)\\b"),
 
-        // 6. Multi-line isolated code on its own line after a label or "code below" (bounded, ReDoS-safe)
-        Regex("(?im)(?:verification\\s+code|security\\s+code|one[- ]time\\s+(?:password|code)|your\\s+code|código|code|passcode)[^\\n\\r]{0,120}[ \\t]*\\r?\\n(?:[ \\t]*\\r?\\n){0,2}[ \\t]*([0-9A-Za-z]{4,10})[ \\t]*$"),
+        // 6. Multi-line isolated code on its own line after a label, "Account Verification", or "security code:" (bounded, ReDoS-safe)
+        Regex("(?im)(?:account\\s+verification|verification\\s+(?:code|pin)|security\\s+(?:code|pin)|one[- ]time\\s+(?:password|code)|your\\s+(?:security\\s+|verification\\s+)?code|código|code|passcode)[^\\n\\r]{0,120}[ \\t]*(?:\\r?\\n[ \\t]*){1,3}([0-9A-Z]{4,10})(?=[ \\t.,!?;:)]*(?:\\r?\\n|$))"),
 
         // 7. Bank SMS, GST & service template with context before "is/are/:"
-        Regex("(?i)\\b(?:one[- ]time\\s+(?:password|passcode|code|pin)|verification\\s+(?:code|pin|token|otp)|security\\s+(?:code|pin|token|otp)|auth(?:entication|orization)?\\s+(?:code|pin|token|otp)|confirm(?:ation)?\\s+(?:code|pin|token|otp)|login\\s+(?:code|pin|token|otp)|sign[- ]in\\s+(?:code|pin|token|otp)|access\\s+(?:code|pin|token|otp)|delivery\\s+otp|pickup\\s+otp|secret\\s+(?:code|pin)|passcode|a?otp|[A-Za-z0-9-]{2,20}\\s+(?:otp|code)|pin)[^.!\\n\\r:=]{0,80}(?<!\\d)(?:is|are|es|est|lautet|é|è|:|=)(?!\\d)[ \\t:=]{0,4}([0-9A-Za-z]{4,10})\\b"),
+        Regex("(?i)\\b(?:one[- ]time\\s+(?:password|passcode|code|pin)|verification\\s+(?:code|pin|token|otp)|security\\s+(?:code|pin|token|otp)|auth(?:entication|orization)?\\s+(?:code|pin|token|otp)|confirm(?:ation)?\\s+(?:code|pin|token|otp)|login\\s+(?:code|pin|token|otp)|sign[- ]in\\s+(?:code|pin|token|otp)|access\\s+(?:code|pin|token|otp)|delivery\\s+otp|pickup\\s+otp|secret\\s+(?:code|pin)|passcode|a?otp|[A-Za-z0-9-]{2,20}\\s+(?:otp|code)|pin)[^.!\\n\\r:=]{0,80}(?<!\\d)(?:is|are|es|est|lautet|é|è|:|=)(?!\\d)[ \\t:=]{0,4}(?:\\r?\\n[ \\t]*)?([0-9A-Za-z]{4,10})\\b"),
 
         // 7b. Universal service/brand OTP template: "Your OTP for Internet Lifestyle Hub is 123456"
         Regex("(?i)\\b(?:a?otp|code|pin|passcode|verification\\s+code)\\s+(?:for|to)\\s+[^.!,:\\n\\r]{1,100}?(?:\\s+is[ \\t:=]{0,3}|[ \\t]*[:=])[ \\t]*([0-9A-Za-z]{4,10})\\b"),
 
-        // 8. Direct keyword + colon/dash/is + OTP: "Telegram code: 49201", "WhatsApp code: 829104"
-        Regex("(?i)(?:^|[^\\p{L}\\p{Nd}])(?:code|otp|pin|passcode|[Кк]од|[Пп]ароль|رمز|کد|कोड)(?:\\s+is)?[ \\t]*[:=]{1,2}[ \\t]*([0-9A-Za-z]{4,10})\\b"),
+        // 8. Direct keyword + colon/dash/is + OTP (allows optional newline after ':'): "Telegram code: 49201", "security code:\nL65XL2"
+        Regex("(?i)(?:^|[^\\p{L}\\p{Nd}])(?:code|otp|pin|passcode|[Кк]од|[Пп]ароль|رمز|کد|कोड)(?:\\s+is)?[ \\t]*[:=]{1,2}[ \\t]*(?:\\r?\\n[ \\t]*)?([0-9A-Za-z]{4,10})\\b"),
 
-        // 9. English assignment: "Your OTP is 482913", "verification code: 482913", "pin is 8492"
-        Regex("(?i)\\b(?:one[- ]time\\s+(?:password|code)|verification\\s+code|security\\s+code|login\\s+code|sign[- ]in\\s+code|access\\s+code|auth(?:entication)?\\s+code|confirmation\\s+code|secret\\s+code|single[- ]use\\s+code|passcode|a?otp|pin(?:\\s+code)?)[ \\t]*(?:is|:|\u2013|-|=|#)[ \\t]*([0-9A-Za-z]{4,10})\\b"),
+        // 9. English assignment (allows optional newline after delimiter): "Your OTP is 482913", "Here's your security code:\nL65XL2"
+        Regex("(?i)\\b(?:one[- ]time\\s+(?:password|code)|verification\\s+code|security\\s+code|login\\s+code|sign[- ]in\\s+code|access\\s+code|auth(?:entication)?\\s+code|confirmation\\s+code|secret\\s+code|single[- ]use\\s+code|passcode|a?otp|pin(?:\\s+code)?)[ \\t]*(?:is|:|\u2013|-|=|#)[ \\t]*(?:\\r?\\n[ \\t]*)?([0-9A-Za-z]{4,10})\\b"),
 
         // 10. Hindi & Hinglish
         Regex("(?i)(?:otp|ओटीपी|सत्यापन\\s+कोड|सुरक्षा\\s+कोड|गुप्त\\s+कोड|वन[- ]?टाइम\\s+पासवर्ड|डिलीवरी\\s+ओटीपी|सत्यापन\\s+पिन|डिलीवरी\\s+पिन|गुप्त\\s+ओटीपी|प्रमाणीकरण\\s+कोड|पिन)[ \\t]*(?:hai|है|:|=|-)?[ \\t]*([0-9A-Za-z]{4,10})\\b"),
@@ -318,15 +337,15 @@ object OtpExtractor {
         Regex("(?i)(?<![0-9A-Za-z])([0-9A-Za-z]{4,10})\\s*(?:が|は|を)(?:[^\\d\\s\\n\\r]{1,20}\\s*)?(?:セキュリティ認証コード|認証コード|確認コード|セキュリティコード|ワンタイムパスワード|認証番号|本人確認コード|暗証番号)(?![0-9A-Za-z])"),
 
         // 20. Korean
-        Regex("(?i)(?:\\[?\\s*(?:(?:본인|휴대폰|로그인)?인증\\s*번호(?:는)?|확인\\s*번호(?:는)?|확인\\s*코드(?:는)?|로그인\\s*인증\\s*코드(?:는)?|보안\\s*확인\\s*코드로|인증코드|보안코드|승인번호|일회용\\s*비밀번호|일회용\\s*인증번호|SMS\\s*인증번호)\\s*\\]?)(?:\\s+[^0-9\\s\\n\\r]{1,12}){0,2}\\s*\\[?([0-9A-Za-z]{4,10})\\]?(?![0-9A-Za-z])"),
+        Regex("(?iu)(?:\\[?\\s*(?:(?:본인|휴대폰|로그인)?인증\\s*번호(?:는)?|확인\\s*번호(?:는)?|확인\\s*코드(?:는)?|로그인\\s*인증\\s*코드(?:는)?|보안\\s*(?:확인\\s*)?코드(?:로|는)?|인증\\s*코드(?:는)?|승인\\s*번호|일회용\\s*비밀번호|일회용\\s*인증번호|SMS\\s*인증번호)\\s*\\]?)(?:\\s+[^0-9\\s\\n\\r]{1,12}){0,2}[ \\t:=—–-]{0,3}\\[?([0-9A-Za-z]{4,10})\\]?(?![0-9A-Za-z])"),
 
         // 21. Arabic
         Regex("(?i)(?:رمز|كود)[^0-9:\\n\\r—=-]{0,40}?(?:هو[ \\t]*[:=—-]?|:|—|-|=)[ \\t]*([0-9A-Za-z]{4,10})(?![0-9A-Za-z])"),
         Regex("(?i)(?:رمز|كود)\\s+(?:التحقق|الأمان|التأكيد|الدخول)(?:\\s+[^0-9\\s\\n\\r]{1,15}){0,3}\\s+([0-9A-Za-z]{4,10})(?![0-9A-Za-z])"),
 
         // 22. Turkish
-        Regex("(?i)\\b(?:doğrulama|dogrulama|onay|aktivasyon|güvenlik|guvenlik|uygulaması)\\s+(?:kodu(?:nuz|n)?|şifre(?:niz)?)\\s*(?:[:=—–-]|dur|dir)?\\s*([0-9A-Za-z]{4,10})\\b"),
-        Regex("(?i)\\b(?:şifreniz|kodunuz)[ \\t:=—–-]{0,3}([0-9A-Za-z]{4,10})\\b"),
+        Regex("(?iu)(?<![\\p{L}\\p{Nd}])(?:doğrulama|dogrulama|onay|aktivasyon|güvenlik|guvenlik|uygulaması)\\s+(?:kodu(?:nuz|n)?|şifre(?:niz)?)\\s*(?:[:=—–-]|dur|dir)?\\s*([0-9A-Za-z]{4,10})(?![0-9A-Za-z])"),
+        Regex("(?iu)(?<![\\p{L}\\p{Nd}])(?:şifreniz|kodunuz)[ \\t:=—–-]{0,3}([0-9A-Za-z]{4,10})(?![0-9A-Za-z])"),
 
         // 23. Vietnamese
         Regex("(?i)(?:mã\\s+(?:xác\\s+minh|xác\\s+thực|xác\\s+nhận|bảo\\s+mật|otp))[^0-9:=\\-\\n\\r]{0,30}(?:là|:|-|=)[ \\t]*([0-9A-Za-z]{4,10})(?![0-9A-Za-z])"),
@@ -655,7 +674,8 @@ object OtpExtractor {
             "ha sido acreditado", "ha sido debitado", "transferencia exitosa", "pago exitoso",
             "wurde gutgeschrieben", "wurde abgebucht", "überweisung erfolgreich",
             "stato transazione: eseguita", "bonifico effettuato",
-            "खाते में जमा", "खाते से निकाले गए", "लेन-देन सफल", "सफलतापूर्वक ट्रांसफर"
+            "खाते में जमा", "खाते से निकाले गए", "लेन-देन सफल", "सफलतापूर्वक ट्रांसफर",
+            "결제알림", "승인완료", "결제가 완료"
         ).any { lower.contains(it) }
 
         if (!hasCompletedMarkers) return false
@@ -693,7 +713,12 @@ object OtpExtractor {
         return false
     }
 
-    private fun getCandidateRejectionReason(candidate: String, text: String, startPos: Int): String? {
+    private fun getCandidateRejectionReason(
+        candidate: String,
+        text: String,
+        startPos: Int,
+        isHighConfidenceAnchor: Boolean = false
+    ): String? {
         // Supported OTP length range: 4 to 10 characters
         if (candidate.length !in 4..10) return "Length ${candidate.length} not in 4..10"
 
@@ -706,23 +731,35 @@ object OtpExtractor {
             return "Pure letter candidate rejected (OTPs must contain at least 1 digit: '$candidate')"
         }
 
-        // Security / Regulatory warning words blacklist (defense in depth)
+        // Security / Regulatory / Version-number words blacklist (defense in depth)
         val warningWords = setOf(
             "FRAUD", "CYBER", "ALERT", "REPORT", "POLICE", "CRIME", "HELPLINE", "BEWARE",
             "AWARE", "BLOCKED", "SUSPICIOUS", "NEVER", "SHARE", "WARNING", "CAUTION",
             "NOTICE", "CUSTOMER", "SUPPORT", "SERVICE", "BANK", "CALL", "DIAL", "URGENT",
-            "VERIFY", "SECRET", "VALID", "SECURITY", "SAFETY", "DONOT", "ATTENTION"
+            "VERIFY", "SECRET", "VALID", "SECURITY", "SAFETY", "DONOT", "ATTENTION",
+            "COVID19", "TIER1", "FORM1", "STEP1", "PART1", "LINE1", "PAGE1",
+            "HTTP1", "HTTP2", "SHA1", "SHA256", "UTF8", "TLS12", "IPV4", "IPV6", "WIN10", "WIN11"
         )
         if (warningWords.contains(candidate.uppercase())) {
-            return "Candidate matches security warning/disclaimer word ($candidate)"
+            return "Candidate matches security warning/technical identifier ($candidate)"
         }
 
-        // Mixed letters: Require at least 2 digits unless it matches common 5-char token (like Steam Guard)
-        if (letterCount > 0 && digitCount < 2 && candidate.length != 5) return "Mixed letter candidate has < 2 digits and length != 5"
-
         // Filter out mixed-case strings (like SMS Retriever hashes: Df9YrqIZHWd, FA+9qP15k7j)
-        // Authentic alphanumeric OTPs (e.g. Steam Guard 9RF2K, Microsoft) are always purely uppercase or digits!
-        if (letterCount > 0 && candidate.any { it.isLowerCase() } && candidate.any { it.isUpperCase() }) return "Mixed-case string rejected (SMS retriever hash)"
+        // Authentic alphanumeric OTPs (e.g. Battle.net N2F6T6 / L65XL2, Steam Guard 9RF2K) are purely uppercase or digits!
+        if (letterCount > 0 && candidate.any { it.isLowerCase() } && candidate.any { it.isUpperCase() }) {
+            return "Mixed-case string rejected (SMS retriever hash)"
+        }
+
+        // Mixed letters: high-confidence anchors (e.g. Battle.net / security code) allow >= 1 digit with pure uppercase;
+        // unanchored Phase 2 matches still require >= 2 digits unless 5-char token (e.g. Steam Guard).
+        if (letterCount > 0) {
+            val allLettersUpper = candidate.all { !it.isLetter() || it.isUpperCase() }
+            if (isHighConfidenceAnchor) {
+                if (!allLettersUpper && digitCount < 2) return "Lowercase mixed candidate requires >= 2 digits"
+            } else if (digitCount < 2 && candidate.length != 5) {
+                return "Mixed letter candidate has < 2 digits and length != 5"
+            }
+        }
 
         if (isLikelyTimestampOrFilename(candidate, text, startPos)) return "Matches timestamp or screenshot/media filename"
         if (isLikelyYear(candidate, text, startPos)) return "Matches calendar year (isLikelyYear)"
@@ -756,10 +793,6 @@ object OtpExtractor {
         return null
     }
 
-    private fun isValidCandidate(candidate: String, text: String, startPos: Int): Boolean {
-        return getCandidateRejectionReason(candidate, text, startPos) == null
-    }
-
     private fun isAfterFooter(text: String, position: Int): Boolean {
         val beforeText = text.substring(0, position).lowercase()
         if (beforeText.contains("----") || beforeText.contains("____")) return true
@@ -779,14 +812,14 @@ object OtpExtractor {
             return null
         }
 
-        // ══════════════════════════════════════════════════════════════════════════════
+        // ══════════════════════════════════════════════════════════════════════════
         // PHASE 1: HIGH-CONFIDENCE ANCHOR MATCHING (Instant, 100% precision)
-        // ══════════════════════════════════════════════════════════════════════════════
+        // ══════════════════════════════════════════════════════════════════════════
         for (pattern in anchorPatterns) {
             for (match in pattern.findAll(normalized)) {
                 val candidate = match.groupValues[1]
                 val startPos = match.groups[1]?.range?.first ?: match.range.first
-                val rejectionReason = getCandidateRejectionReason(candidate, normalized, startPos)
+                val rejectionReason = getCandidateRejectionReason(candidate, normalized, startPos, isHighConfidenceAnchor = true)
                 if (rejectionReason == null) {
                     com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] Phase 1 Anchor Matched (length=${candidate.length})")
                     safeLog("OtpExtractor", "Phase 1 Anchor Matched (length=${candidate.length})")
@@ -854,24 +887,11 @@ object OtpExtractor {
             val candidate = match.groupValues[1]
             val startPos = match.range.first
 
-            val digitCount = candidate.count { it.isDigit() }
             val letterCount = candidate.count { it.isLetter() }
 
-            val rejectionReason = getCandidateRejectionReason(candidate, normalized, startPos)
+            val rejectionReason = getCandidateRejectionReason(candidate, normalized, startPos, isHighConfidenceAnchor = false)
             if (rejectionReason != null) {
                 com.opensourcebhaiya.otpsync.utils.FileLogger.log(context, "[OtpExtractor] Candidate (length=${candidate.length}) at pos $startPos rejected: $rejectionReason")
-                continue
-            }
-
-            // Pure letters candidate check: Must be fully uppercase and length >= 4
-            if (digitCount == 0) {
-                if (!candidate.all { it.isUpperCase() } || candidate.length < 4) {
-                    continue
-                }
-            }
-
-            // Mixed letters candidate check: Must contain at least 2 digits unless it's a 5-char token
-            if (letterCount > 0 && digitCount < 2 && candidate.length != 5) {
                 continue
             }
 
@@ -943,52 +963,87 @@ object OtpExtractor {
 
     private fun extractExpiry(text: String, receivedTimeMs: Long): Long? {
         val baseTimeMs = if (receivedTimeMs > 0L) receivedTimeMs else System.currentTimeMillis()
+        val nowMs = System.currentTimeMillis()
+        var bestDiffMs: Long? = null
+
+        fun considerDiff(rawDiffMs: Long) {
+            if (rawDiffMs < 30_000L) return // Ignore <30s noise
+            val bounded = rawDiffMs.coerceAtMost(60 * 60 * 1000L)
+            if (bestDiffMs == null || bounded < bestDiffMs!!) {
+                bestDiffMs = bounded
+            }
+        }
+
         expiryAbsolutePattern.find(text)?.let { match ->
             try {
-                val hr = match.groupValues[1].toInt()
+                var hr = match.groupValues[1].toInt()
                 val min = match.groupValues[2].toInt()
-                val calendar = java.util.Calendar.getInstance()
-                calendar.set(java.util.Calendar.HOUR_OF_DAY, hr)
-                calendar.set(java.util.Calendar.MINUTE, min)
-                calendar.set(java.util.Calendar.SECOND, 0)
-                var expMs = calendar.timeInMillis
-                
-                if (expMs < baseTimeMs) {
-                    expMs += 24 * 60 * 60 * 1000L
-                }
-                
-                val diffMs = expMs - baseTimeMs
-                if (diffMs in 60000L..86400000L) {
-                    val finalExp = if (diffMs > 15 * 60 * 1000L) baseTimeMs + 15 * 60 * 1000L else expMs
-                    if (finalExp > System.currentTimeMillis() + 30_000L) {
-                        return finalExp
+                val amPm = match.groupValues.getOrNull(3)?.uppercase() ?: ""
+                if (hr in 0..23 && min in 0..59) {
+                    if (amPm == "PM" && hr in 1..11) hr += 12
+                    else if (amPm == "AM" && hr == 12) hr = 0
+                    val calendar = java.util.Calendar.getInstance()
+                    calendar.timeInMillis = baseTimeMs
+                    calendar.set(java.util.Calendar.HOUR_OF_DAY, hr)
+                    calendar.set(java.util.Calendar.MINUTE, min)
+                    calendar.set(java.util.Calendar.SECOND, 0)
+                    calendar.set(java.util.Calendar.MILLISECOND, 0)
+                    var expMs = calendar.timeInMillis
+                    if (expMs <= baseTimeMs) {
+                        expMs += 24 * 60 * 60 * 1000L
+                    }
+                    val diffMs = expMs - baseTimeMs
+                    if (diffMs in 60_000L..86_400_000L) {
+                        considerDiff(diffMs)
                     }
                 }
             } catch (_: Exception) { }
         }
 
         for (pattern in expiryRelativePatterns) {
-            val match = pattern.find(text) ?: continue
-            val amount = match.groupValues[1].toLongOrNull() ?: continue
-            val unit = match.groupValues[2].lowercase()
-            
-            val multiplier = when {
-                unit.startsWith("sec") || unit == "s" -> 1000L
-                unit.startsWith("hour") || unit.startsWith("hr") || unit == "h" -> 60 * 60 * 1000L
-                else -> 60 * 1000L
-            }
-            
-            var diffMs = amount * multiplier
-            if (diffMs < 30_000L) continue // Discard 0 or sub-30s false matches
-            if (diffMs > 15 * 60 * 1000L) {
-                diffMs = 15 * 60 * 1000L
-            }
-            
-            val calculated = baseTimeMs + diffMs
-            if (calculated > System.currentTimeMillis() + 30_000L) {
-                return calculated
+            for (match in pattern.findAll(text)) {
+                val amount = match.groupValues[1].toLongOrNull() ?: continue
+                if (amount <= 0L) continue
+                val unit = match.groupValues[2].lowercase()
+
+                val multiplier = when {
+                    unit.startsWith("sec") || unit == "s" || unit.startsWith("сек") ||
+                        unit.startsWith("секунд") || unit.startsWith("segund") ||
+                        unit.startsWith("second") || unit.startsWith("sek") ||
+                        unit.startsWith("saniye") || unit == "detik" ||
+                        unit.startsWith("秒") || unit.startsWith("초") ||
+                        unit.startsWith("ث") || unit.contains("सेक") ||
+                        unit.contains("সেক") || unit.contains("సెక") ||
+                        unit.contains("வி") || unit.contains("સેક") -> 1000L
+                    unit.startsWith("hour") || unit.startsWith("hr") || unit == "h" ||
+                        unit.startsWith("hora") || unit.startsWith("heure") ||
+                        unit.startsWith("stund") || unit == "std" || unit == "ore" ||
+                        unit.startsWith("час") || unit == "ч" ||
+                        unit.contains("時間") || unit.contains("小时") || unit.contains("小時") ||
+                        unit == "시간" || unit.startsWith("ساع") || unit == "saat" ||
+                        unit == "jam" || unit.contains("घंट") || unit == "तास" ||
+                        unit.contains("ঘ") || unit.contains("గంట") ||
+                        unit.contains("மணி") || unit.contains("કલાક") -> 60 * 60 * 1000L
+                    else -> 60 * 1000L
+                }
+                considerDiff(amount * multiplier)
             }
         }
-        return null
+
+        if (expiryArabicDualMinuteRegex.containsMatchIn(text)) {
+            considerDiff(2 * 60 * 1000L)
+        }
+        if (expiryArabicDualHourRegex.containsMatchIn(text)) {
+            considerDiff(60 * 60 * 1000L)
+        }
+
+        val finalDiff = bestDiffMs ?: return null
+        val calculated = baseTimeMs + finalDiff
+        // Only reject timestamps that would already expire within 25s of current wall-clock time
+        // (while still supporting baseTimeMs == 0L in deterministic unit tests!)
+        if (receivedTimeMs > 0L && calculated < nowMs + 25_000L) {
+            return null
+        }
+        return calculated
     }
 }

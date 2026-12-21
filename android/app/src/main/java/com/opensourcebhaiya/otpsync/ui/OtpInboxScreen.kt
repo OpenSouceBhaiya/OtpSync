@@ -368,9 +368,10 @@ fun InboxOtpCard(otp: OtpEntity, viewModel: OtpHistoryViewModel, currentLang: co
                     }
                     IconButton(onClick = {
                         try {
+                            val shareText = String.format(com.opensourcebhaiya.otpsync.data.AppStrings.get("share_otp_fmt", currentLang), otp.sender, otp.code)
                             val sendIntent = Intent().apply {
                                 action = Intent.ACTION_SEND
-                                putExtra(Intent.EXTRA_TEXT, "Here is the ${otp.sender} OTP: ${otp.code}")
+                                putExtra(Intent.EXTRA_TEXT, shareText)
                                 type = "text/plain"
                             }
                             val shareIntent = Intent.createChooser(sendIntent, null)

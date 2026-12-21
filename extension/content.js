@@ -16,7 +16,9 @@ const IS_TOP_FRAME = (() => {
 // ─── Pinned Toast Engine: Seamlessly pinned across all tabs like a sticky navbar ───
 let currentToastTimer = null;
 let transitionSwapTimer = null;
+let clickDismissTimer = null;
 let isDismissing = false;
+let snapGen = 0;
 let suppressStorageDismissUntil = 0;
 
 function checkAndDisplayPendingToast() {
@@ -25,8 +27,8 @@ function checkAndDisplayPendingToast() {
         chrome.storage.local.get(['pendingToast'], (data) => {
             if (chrome.runtime.lastError || document.hidden) return;
             const pt = data.pendingToast;
-            if (pt && pt.showUntil && pt.showUntil > Date.now()) {
-                renderPinnedToast(pt.otp, pt.sender, pt.showUntil, Boolean(pt.isDuplicate), false);
+            if (pt && !pt.suppressedInPage && pt.showUntil && pt.showUntil > Date.now()) {
+                renderPinnedToast(pt.otp, pt.sender, pt.showUntil, Boolean(pt.isDuplicate), false, pt.channels || '', pt.labels || null);
             } else {
                 dismissToast(false);
             }
@@ -49,7 +51,7 @@ if (IS_TOP_FRAME) {
                 if (document.hidden || pt.suppressedInPage) return; // Never render on hidden tabs or when desktop notification handled it
                 const oldPt = changes.pendingToast.oldValue;
                 const isNewToast = !oldPt || oldPt.otp !== pt.otp || oldPt.showUntil !== pt.showUntil;
-                renderPinnedToast(pt.otp, pt.sender, pt.showUntil, Boolean(pt.isDuplicate), isNewToast);
+                renderPinnedToast(pt.otp, pt.sender, pt.showUntil, Boolean(pt.isDuplicate), isNewToast, pt.channels || '', pt.labels || null);
             } else if (!isDismissing && Date.now() > suppressStorageDismissUntil) {
                 dismissToast(false);
             }
@@ -76,29 +78,6 @@ window.addEventListener('pagehide', () => {
     }
 });
 
-// ─── Authentic iPhone "Ting" Glass Chime ─────────────────────────────────────
-let lastChimeTime = 0;
-function playNotificationChime() {
-    if (!IS_TOP_FRAME || document.hidden) return; // Only play sound on the visible/active top frame
-    const now = Date.now();
-    if (now - lastChimeTime < 1500) return;
-    lastChimeTime = now;
-
-    try {
-        const audio = new Audio(chrome.runtime.getURL('ting_sound.mp3'));
-        audio.volume = 0.95;
-        const playPromise = audio.play();
-        if (playPromise !== undefined) {
-            playPromise.catch(() => {
-                // Autoplay blocked by tab policy — route to offscreen document which has audio permissions
-                safeSendMessage({ type: 'play-ting', target: 'offscreen' });
-            });
-        }
-    } catch (_) {
-        safeSendMessage({ type: 'play-ting', target: 'offscreen' });
-    }
-}
-
 // ─── Message Listener: Show Toast & Copy & Re-scan ───────────────────────────
 {
     chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
@@ -110,26 +89,57 @@ function playNotificationChime() {
         }
         if (!IS_TOP_FRAME) return;
         if (request.action === "show_toast_and_copy") {
-            // Write OTP to clipboard when async clipboard API is available (offscreen already copies centrally; avoid focus stealing via execCommand)
             if (navigator.clipboard && navigator.clipboard.writeText) {
                 navigator.clipboard.writeText(request.otp).catch(() => {});
             }
-            
-            // Audio chime is played centrally via offscreen.js to avoid staggered double chimes
-            renderPinnedToast(request.otp, request.sender, request.showUntil, Boolean(request.isDuplicate), true);
-            sendResponse({success: true});
+            renderPinnedToast(
+                request.otp,
+                request.sender,
+                request.showUntil,
+                Boolean(request.isDuplicate),
+                true,
+                request.channels || '',
+                request.labels || null
+            );
+            sendResponse({ success: true });
+            return true;
+        }
+
+        if (request.action === "update_toast_channels") {
+            const toast = document.getElementById('otpsync-toast');
+            if (toast && toast.dataset.otp === request.otp && !isDismissing) {
+                const displaySender = request.sender && request.sender.length > 25 ? request.sender.substring(0, 23) + '…' : (request.sender || 'OTP Sync');
+                const senderNode = toast.querySelector('.mailsync-toast-sender');
+                const fromPrefix = toast.dataset.fromLabel || 'from';
+                if (senderNode && request.channels) {
+                    senderNode.textContent = `${fromPrefix} ${displaySender} · ${request.channels}`;
+                }
+            }
+            sendResponse({ success: true });
             return true;
         }
 
         if (request.action === "ensure_pinned_toast") {
-            renderPinnedToast(request.otp, request.sender, request.showUntil, Boolean(request.isDuplicate), false);
-            sendResponse({success: true});
+            renderPinnedToast(
+                request.otp,
+                request.sender,
+                request.showUntil,
+                Boolean(request.isDuplicate),
+                false,
+                request.channels || '',
+                request.labels || null
+            );
+            sendResponse({ success: true });
             return true;
         }
     });
 }
 
 function dismissToast(withAnimation = true) {
+    if (clickDismissTimer) {
+        clearTimeout(clickDismissTimer);
+        clickDismissTimer = null;
+    }
     if (transitionSwapTimer) {
         clearTimeout(transitionSwapTimer);
         transitionSwapTimer = null;
@@ -145,24 +155,38 @@ function dismissToast(withAnimation = true) {
         isDismissing = true;
         snapThanos(existing);
     } else {
+        snapGen++;
         existing.remove();
         isDismissing = false;
     }
 }
 
-function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSlideIn = false) {
+function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSlideIn = false, channels = '', labels = null) {
     const calculatedRemaining = showUntil ? (showUntil - Date.now()) : 6000;
     if (calculatedRemaining <= 300) {
         dismissToast(false);
         return;
     }
 
-    // Clean up any lingering Thanos dust canvases immediately
+    if (clickDismissTimer) {
+        clearTimeout(clickDismissTimer);
+        clickDismissTimer = null;
+    }
+
+    // Clean up any lingering Thanos dust canvases and cancel stale Thanos dissolve callbacks
+    snapGen++;
     document.querySelectorAll('.dust-canvas').forEach(c => c.remove());
 
     const displaySender = sender && sender.length > 25 ? sender.substring(0, 23) + '…' : (sender || 'OTP Sync');
-    const toastTitle = isDuplicate ? '✓ Same OTP Re-sent' : '✓ OTP Copied';
-    const toastSender = isDuplicate ? `from ${displaySender} · Re-copied to Clipboard` : `from ${displaySender}`;
+    const lbl = labels || {};
+    const toastTitle = isDuplicate ? (lbl.toastTitle || '✓ Same OTP Re-sent') : (lbl.toastTitle || '✓ OTP Copied');
+    const fromPrefix = lbl.toastFrom || 'from';
+    const recopiedSuffix = lbl.toastRecopied || 'Re-copied to Clipboard';
+    const copiedBangText = lbl.toastCopiedBang || '✓ Copied to Clipboard!';
+    const channelSuffix = channels ? ` · ${channels}` : '';
+    const toastSender = isDuplicate
+        ? `${fromPrefix} ${displaySender} · ${recopiedSuffix}`
+        : `${fromPrefix} ${displaySender}${channelSuffix}`;
 
     let toast = document.getElementById('otpsync-toast');
     if (toast) {
@@ -173,7 +197,11 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
             toast = null;
             isDismissing = false;
         } else if (toast.dataset.showUntil === String(showUntil) && toast.dataset.otp === otp) {
-            // Exact duplicate delivery event for the already-mounted/sliding toast
+            // Exact duplicate delivery event for the already-mounted/sliding toast; update channels in-place if newly added
+            if (channels) {
+                const senderNode = toast.querySelector('.mailsync-toast-sender');
+                if (senderNode) senderNode.textContent = toastSender;
+            }
             return;
         } else if (shouldSlideIn && (toast.classList.contains('show') || toast.dataset.slidingIn === '1')) {
             // Smoothly slide old toast out before sliding the fresh / re-sent toast in from right-to-left
@@ -186,11 +214,15 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
             transitionSwapTimer = setTimeout(() => {
                 transitionSwapTimer = null;
                 if (oldToast.parentNode) oldToast.remove();
-                renderPinnedToast(otp, sender, showUntil, isDuplicate, true);
-            }, 220);
+                renderPinnedToast(otp, sender, showUntil, isDuplicate, true, channels, labels);
+            }, 280);
             return;
         } else {
-            // Replace non-visible stale toast cleanly
+            // Replace non-visible or in-flight swap toast cleanly and cancel any pending swap timer
+            if (transitionSwapTimer) {
+                clearTimeout(transitionSwapTimer);
+                transitionSwapTimer = null;
+            }
             if (currentToastTimer) clearTimeout(currentToastTimer);
             currentToastTimer = null;
             toast.remove();
@@ -203,6 +235,7 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
     toast = document.createElement('div');
     toast.id = 'otpsync-toast';
     toast.dataset.otp = otp;
+    toast.dataset.fromLabel = fromPrefix;
     if (isDuplicate) toast.dataset.duplicate = 'true';
     toast.dataset.showUntil = showUntil.toString();
 
@@ -259,15 +292,20 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
             } catch (_) {}
         }
         const titleEl = toast.querySelector('.mailsync-toast-title');
-        if (titleEl) titleEl.textContent = '✓ Copied to Clipboard!';
+        if (titleEl) titleEl.textContent = copiedBangText;
         chrome.storage.local.remove('pendingToast').catch(() => {});
-        setTimeout(() => {
+        if (clickDismissTimer) clearTimeout(clickDismissTimer);
+        clickDismissTimer = setTimeout(() => {
+            clickDismissTimer = null;
             dismissToast(true);
         }, 350);
     });
 
     if (shouldSlideIn) {
         toast.dataset.slidingIn = '1';
+        toast.addEventListener('transitionend', () => {
+            if (toast) delete toast.dataset.slidingIn;
+        }, { once: true });
         // Force initial off-screen translateX/opacity layout commit so CSS transition always slides smoothly right-to-left
         void toast.offsetWidth;
         requestAnimationFrame(() => {
@@ -428,8 +466,13 @@ function snapThanos(element) {
     // Hide original element immediately
     element.style.visibility = 'hidden';
 
+    const mySnapGen = snapGen;
     canvases.forEach((c, i) => {
         setTimeout(() => {
+            if (mySnapGen !== snapGen) {
+                if (c.parentNode) c.remove();
+                return;
+            }
             const randomAngle = (Math.random() * 60 - 30) * Math.PI / 180;
             const randomDistance = 150 + Math.random() * 150;
             const tx = Math.cos(randomAngle) * randomDistance;
@@ -444,7 +487,9 @@ function snapThanos(element) {
                 if (c.parentNode) c.remove();
                 if (i === LAYER_COUNT - 1) {
                     if (element.parentNode) element.remove();
-                    isDismissing = false;
+                    if (mySnapGen === snapGen) {
+                        isDismissing = false;
+                    }
                 }
             }, 1500);
         }, i * 35);

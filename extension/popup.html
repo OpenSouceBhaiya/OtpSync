@@ -4,7 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>OTP Sync</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="popup.css">
     <style>
         /* Gradient name highlight */
@@ -204,17 +203,6 @@
             <button id="unlink-btn-paused" class="danger-btn" data-i18n="unlink_device" style="margin-top: 16px;">Unlink PC</button>
         </div>
 
-        <!-- No Accounts Error State -->
-        <div id="no-accounts-view" class="view hidden">
-            <div class="no-account-icon">
-                <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#FF4444" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
-            </div>
-            <h2 data-i18n="setup_required">No Account Added</h2>
-            <p class="subtitle" data-i18n="engine_setup_sub">Please complete setup in the OTP Sync Android app to start receiving OTPs.</p>
-            <button id="unlink-btn-no-account" class="danger-btn" data-i18n="unlink_device" style="margin-top: 16px;">Unlink PC</button>
-        </div>
-
-
         <!-- Help & Support -->
         <div class="help-support-section">
             <h3 class="help-support-title" data-i18n="help_support_section">Help &amp; Support</h3>
@@ -266,7 +254,7 @@
         </div>
         
         <div class="footer-credit">
-            Made with <span style="color: #FF4444;">❤️</span> by <a href="https://www.opensourcebhaiya.com/" target="_blank" style="color: inherit; text-decoration: none; font-weight: 600;">OpenSourceBhaiya</a>
+            <span data-i18n="ext_made_by_prefix">Made with ❤️ by</span> <a href="https://www.opensourcebhaiya.com/" target="_blank" style="color: inherit; text-decoration: none; font-weight: 600;">OpenSourceBhaiya</a>
         </div>
         
         <!-- Custom Confirm Modal -->

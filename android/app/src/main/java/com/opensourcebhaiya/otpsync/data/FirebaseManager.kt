@@ -108,9 +108,6 @@ class FirebaseManager {
     val otpsRef = database.getReference("otps")
     val devicesRef = database.getReference("devices")
 
-    private val _linkedDevices = MutableStateFlow<List<com.opensourcebhaiya.otpsync.ui.LinkedDevice>>(emptyList())
-    val linkedDevices: StateFlow<List<com.opensourcebhaiya.otpsync.ui.LinkedDevice>> = _linkedDevices.asStateFlow()
-
     init {
         ensureServerTimeSync()
         expiryScope.launch { ensureAuthUid() }
@@ -258,10 +255,6 @@ class FirebaseManager {
                 Log.w("FirebaseManager", "SDK otps delete failed for $uuid: ${e.message}")
             }
         }
-    }
-
-    suspend fun removeDevice(uuid: String) {
-        terminateAndDeleteDevice(uuid)
     }
 
     suspend fun linkDeviceMetadata(
@@ -505,7 +498,8 @@ class FirebaseManager {
         activeDeviceKeys: Map<String, String>,
         expiresAt: Long,
         isPhoneInteractive: Boolean = false,
-        messageBody: String = ""
+        messageBody: String = "",
+        burstChannels: String? = null
     ): List<String> {
         if (activeDeviceKeys.isEmpty()) return emptyList()
         ensureAuthUid()
@@ -536,7 +530,7 @@ class FirebaseManager {
                     try {
                         val dispatchTime = getServerNow()
                         val targetTag = if (targetsToSend.size == 1) uuid else "ALL"
-                        val encryptedData = encryptAesGcm(otpCode, sender, dispatchTime, expiresAt, keyBase64, targetTag)
+                        val encryptedData = encryptAesGcm(otpCode, sender, dispatchTime, expiresAt, keyBase64, targetTag, burstChannels)
 
                         // Fast path: Direct HTTPS REST PUT (~120-250ms) avoids 2000ms cold-start WebSocket stall
                         val restSent = pushOtpViaRest(uuid, encryptedData)
@@ -798,7 +792,8 @@ class FirebaseManager {
         timestamp: Long,
         expiresAt: Long,
         keyBase64: String,
-        targetUuid: String = "ALL"
+        targetUuid: String = "ALL",
+        burstChannels: String? = null
     ): Map<String, String> {
         val keyBytes = try {
             Base64.decode(keyBase64.trim(), Base64.DEFAULT)
@@ -818,7 +813,12 @@ class FirebaseManager {
         cipher.init(Cipher.ENCRYPT_MODE, secretKey, parameterSpec)
 
         val safeSender = sender.replace("|", "-").trim().take(120)
-        val payload = "$otpCode|$safeSender|$timestamp|$expiresAt|$targetUuid"
+        val safeBurst = burstChannels?.replace("|", "-")?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+        val payload = if (safeBurst != null) {
+            "$otpCode|$safeSender|$timestamp|$expiresAt|$targetUuid|$safeBurst"
+        } else {
+            "$otpCode|$safeSender|$timestamp|$expiresAt|$targetUuid"
+        }
         val cipherText = cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
 
         return mapOf(

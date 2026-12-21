@@ -577,14 +577,11 @@ fun OnboardingScreen(
         if (showNotificationDisclosure) {
             AlertDialog(
                 onDismissRequest = { showNotificationDisclosure = false },
-                title = { Text("Notification Access Disclosure", fontWeight = FontWeight.Bold, color = TextPrimary) },
+                title = { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("disclosure_notif_title", currentLang), fontWeight = FontWeight.Bold, color = TextPrimary) },
                 text = {
                     Column {
                         Text(
-                            "OTP Sync reads incoming notification titles and message text strictly on your device to detect verification codes (OTPs).\n\n" +
-                                "• Non-OTP notifications are ignored locally and never stored.\n" +
-                                "• When linked, detected OTPs are end-to-end encrypted (AES-256-GCM) with your paired PC key before syncing for auto-expiry (30s).\n" +
-                                "• You can revoke this access at any time in Android Settings.",
+                            com.opensourcebhaiya.otpsync.data.AppStrings.get("disclosure_notif_body", currentLang),
                             color = TextSecondary,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -597,7 +594,7 @@ fun OnboardingScreen(
                             },
                             contentPadding = PaddingValues(0.dp)
                         ) {
-                            Text("Read Privacy Policy & Terms", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                            Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("disclosure_read_policy", currentLang), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 },
@@ -618,12 +615,12 @@ fun OnboardingScreen(
                             }
                         }
                     ) {
-                        Text("Continue")
+                        Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("continue_btn", currentLang))
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { showNotificationDisclosure = false }) {
-                        Text("Cancel", color = TextSecondary)
+                        Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("cancel_btn", currentLang), color = TextSecondary)
                     }
                 },
                 containerColor = MaterialTheme.colorScheme.surface

@@ -67,6 +67,7 @@ fun AppNavigation(
     val navController = rememberNavController()
     val context = androidx.compose.ui.platform.LocalContext.current
     val isConfigured by settingsViewModel.isConfigured.collectAsState()
+    val currentLang by settingsViewModel.appLanguage.collectAsState()
     LaunchedEffect(isConfigured) {
         if (isConfigured) {
             otpViewModel.checkSetupAndLoad()
@@ -154,8 +155,6 @@ fun AppNavigation(
                 route.startsWith(Screen.Inbox.route) ||
                 route.startsWith(Screen.Settings.route)
             )
-
-            val currentLang by settingsViewModel.appLanguage.collectAsState()
 
             if (showBottomBar) {
                 NavigationBar(
@@ -293,14 +292,14 @@ fun AppNavigation(
                         Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(64.dp))
                         Spacer(modifier = Modifier.height(16.dp))
                         Text(
-                            text = "Welcome to OTP Sync!",
+                            text = com.opensourcebhaiya.otpsync.data.AppStrings.get("welcome_title", currentLang),
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Kindly onboard first for the best experience and understanding of the app.",
+                            text = com.opensourcebhaiya.otpsync.data.AppStrings.get("welcome_sub", currentLang),
                             style = MaterialTheme.typography.bodyLarge,
                             textAlign = TextAlign.Center,
                             color = com.opensourcebhaiya.otpsync.ui.theme.TextSecondary
@@ -314,7 +313,7 @@ fun AppNavigation(
                             },
                             modifier = Modifier.fillMaxWidth().height(50.dp)
                         ) {
-                            Text("Start Onboarding", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("start_onboarding", currentLang), fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 } else {
@@ -351,23 +350,23 @@ fun AppNavigation(
                                 if (uuidValid && uidValid && decodedKeyLen in listOf(16, 24, 32)) {
                                     val dateLinked = java.text.SimpleDateFormat("MMM dd 'at' h:mm a", java.util.Locale.getDefault()).format(java.util.Date())
                                     settingsViewModel.linkDevice(uuid, keyBase64, pcName, browser, dateLinked, extUid)
-                                    android.widget.Toast.makeText(context, "✅ PC Linked Successfully!", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(context, com.opensourcebhaiya.otpsync.data.AppStrings.get("pc_linked_success", currentLang), android.widget.Toast.LENGTH_SHORT).show()
                                 } else if (uuidValid && decodedKeyLen in listOf(16, 24, 32) && extUid.isEmpty()) {
-                                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Please refresh Chrome Extension & scan updated QR code", android.widget.Toast.LENGTH_LONG)
+                                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, com.opensourcebhaiya.otpsync.data.AppStrings.get("qr_refresh_hint", currentLang), android.widget.Toast.LENGTH_LONG)
                                 } else {
-                                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Invalid OTP Sync QR Code", android.widget.Toast.LENGTH_SHORT)
+                                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, com.opensourcebhaiya.otpsync.data.AppStrings.get("invalid_qr_code", currentLang), android.widget.Toast.LENGTH_SHORT)
                                 }
                             } catch (e: Exception) {
-                                com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Error parsing QR Code", android.widget.Toast.LENGTH_SHORT)
+                                com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, com.opensourcebhaiya.otpsync.data.AppStrings.get("error_parsing_qr", currentLang), android.widget.Toast.LENGTH_SHORT)
                             }
                         } else if (android.util.Patterns.WEB_URL.matcher(qrContent).matches()) {
                             // Already handled by QRScannerScreen's LaunchedEffect, but kept here just in case
                         } else {
                             // Otherwise, copy to clipboard
-                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                             val clip = android.content.ClipData.newPlainText("Scanned QR", qrContent)
-                            clipboard.setPrimaryClip(clip)
-                            com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Text copied to clipboard", android.widget.Toast.LENGTH_SHORT)
+                            clipboard?.setPrimaryClip(clip)
+                            com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, com.opensourcebhaiya.otpsync.data.AppStrings.get("text_copied_toast", currentLang), android.widget.Toast.LENGTH_SHORT)
                         }
                         navController.popBackStack()
                     }

@@ -9,7 +9,6 @@
     "offscreen",
     "alarms",
     "scripting",
-    "activeTab",
     "idle",
     "tabs",
     "webNavigation",
@@ -18,7 +17,6 @@
   ],
   "host_permissions": [
     "https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/*",
-    "https://otpsync-adf52-default-rtdb.firebaseio.com/*",
     "<all_urls>"
   ],
   "background": {
@@ -45,7 +43,7 @@
   },
   "web_accessible_resources": [
     {
-      "resources": ["icon48.png", "ting_sound.mp3"],
+      "resources": ["icon48.png"],
       "matches": ["<all_urls>"]
     }
   ]

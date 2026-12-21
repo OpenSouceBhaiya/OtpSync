@@ -67,6 +67,7 @@ class SmsReceiver : BroadcastReceiver() {
                     }
 
                     for ((sender, bodyBuilder) in senderToMessage) {
+                    val evalStartMs = System.currentTimeMillis()
                     val fullText = bodyBuilder.toString()
                     val safeSender = FileLogger.maskSender(sender)
                     FileLogger.log(appContext, "[SMS_RECEIVED] Sender: $safeSender, Length: ${fullText.length}")
@@ -77,7 +78,7 @@ class SmsReceiver : BroadcastReceiver() {
                             subject = sender,
                             bodyText = fullText,
                             bodyHtml = null,
-                            receivedTimeMs = System.currentTimeMillis()
+                            receivedTimeMs = evalStartMs
                         )
                     } catch (t: Throwable) {
                         FileLogger.logError(appContext, "[SMS_ERROR] Error extracting OTP from SMS: ${t.message}", t)
@@ -87,30 +88,96 @@ class SmsReceiver : BroadcastReceiver() {
 
                     if (extractedOtp == null) {
                         FileLogger.log(appContext, "[SMS_FAIL] No OTP recognized in SMS from $safeSender (length: ${fullText.length})")
+                        val looksOtpCandidate = fullText.any { it.isDigit() } &&
+                            Regex("(?i)\\b(?:otp|aotp|verification|security code|passcode|c[oó]digo|code|ओटीपी)\\b").containsMatchIn(fullText)
+                        if (looksOtpCandidate) {
+                            settingsManager.recordExtractionOutcome(false)
+                        }
+                        com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.record(
+                            com.opensourcebhaiya.otpsync.utils.OtpTraceEvent(
+                                channel = "SMS",
+                                sourcePackage = "sms",
+                                sender = safeSender,
+                                messagePreview = com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.sanitizePreview(fullText),
+                                stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.REJECTED,
+                                dedupStatus = "NONE",
+                                routeOutcome = "Not an OTP",
+                                reasonDetail = if (looksOtpCandidate) "Keyword seen but no valid code matched" else "Ignored normal SMS",
+                                latencyMs = System.currentTimeMillis() - evalStartMs
+                            )
+                        )
                         continue
                     }
 
+                    settingsManager.recordExtractionOutcome(true)
                     val otpCode = extractedOtp.code
                     FileLogger.log(appContext, "[SMS_SUCCESS] Extracted OTP (Length: ${otpCode.length}) from $safeSender")
                     Log.d("SmsReceiver", "Found OTP of length ${otpCode.length} from $safeSender")
 
+                    val nowMs = System.currentTimeMillis()
+                    val defaultExpiry = nowMs + 10 * 60 * 1000L
+                    val validExpiry = extractedOtp.expiresAt?.takeIf { it >= nowMs + 25_000L } ?: defaultExpiry
+                    val expirySummary = com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.formatExpirySummary(extractedOtp.expiresAt, evalStartMs)
+
                     val status = com.opensourcebhaiya.otpsync.utils.OtpCache.recordSmsArrival(otpCode, sender)
                     if (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.SAME_SMS_DUPLICATE) {
                         FileLogger.log(appContext, "SMS duplicate burst for [hidden] suppressed.")
+                        com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.record(
+                            com.opensourcebhaiya.otpsync.utils.OtpTraceEvent(
+                                channel = "SMS",
+                                sourcePackage = "sms",
+                                sender = safeSender,
+                                messagePreview = com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.sanitizePreview(fullText, otpCode),
+                                stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.SUPPRESSED,
+                                maskedCode = com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.maskCodeForDisplay(otpCode),
+                                codeLength = otpCode.length,
+                                expirySummary = expirySummary,
+                                dedupStatus = status.name,
+                                routeOutcome = "Suppressed duplicate (<5s)",
+                                reasonDetail = "Duplicate SMS within 5s window",
+                                latencyMs = System.currentTimeMillis() - evalStartMs
+                            )
+                        )
                         continue
                     }
                     val isDualArrival = (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.SIMULTANEOUS_BURST)
+                    val burstChannelsStr = if (isDualArrival) {
+                        val allSources = com.opensourcebhaiya.otpsync.utils.OtpCache.getSourcesForCode(otpCode)
+                        if (allSources.size > 1) allSources.joinToString(" + ") else "SMS"
+                    } else null
                     if (isDualArrival) {
                         FileLogger.log(appContext, "Dual arrival OTP [hidden] already captured. Merging SMS channel into database.")
-                        val allSources = com.opensourcebhaiya.otpsync.utils.OtpCache.getSourcesForCode(otpCode)
-                        val channelText = if (allSources.size > 1) allSources.joinToString(" + ") else "SMS"
-                        com.opensourcebhaiya.otpsync.utils.ToastManager.show(appContext, "Same OTP also arrived on $channelText", android.widget.Toast.LENGTH_SHORT)
+                        val lang = settingsManager.getAppLanguage()
+                        com.opensourcebhaiya.otpsync.utils.ToastManager.show(
+                            appContext,
+                            "${com.opensourcebhaiya.otpsync.data.AppStrings.get("same_otp_arrived_prefix", lang)} $burstChannelsStr",
+                            android.widget.Toast.LENGTH_SHORT
+                        )
                     }
                     val isResentDuplicate = (status == com.opensourcebhaiya.otpsync.utils.OtpArrivalStatus.RESENT_SAME_CODE)
                     if (isResentDuplicate) {
                         FileLogger.log(appContext, "Re-sent identical SMS OTP [hidden] from $safeSender detected. Re-copying and broadcasting.")
                         Log.d("SmsReceiver", "Re-sent identical SMS OTP [hidden] from $safeSender detected.")
                     }
+
+                    val traceId = java.util.UUID.randomUUID().toString()
+                    com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.record(
+                        com.opensourcebhaiya.otpsync.utils.OtpTraceEvent(
+                            id = traceId,
+                            channel = "SMS",
+                            sourcePackage = "sms",
+                            sender = safeSender,
+                            messagePreview = com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.sanitizePreview(fullText, otpCode),
+                            stage = if (isDualArrival) com.opensourcebhaiya.otpsync.utils.OtpTraceStage.BURST_MERGED else com.opensourcebhaiya.otpsync.utils.OtpTraceStage.EXTRACTED,
+                            maskedCode = com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.maskCodeForDisplay(otpCode),
+                            codeLength = otpCode.length,
+                            expirySummary = expirySummary,
+                            dedupStatus = status.name,
+                            routeOutcome = if (isDualArrival) "Merged with active OTP ($burstChannelsStr)" else "Evaluating PC targets...",
+                            reasonDetail = if (isDualArrival) "Simultaneous burst merged cleanly" else "Copied & pushing to linked PC",
+                            latencyMs = System.currentTimeMillis() - evalStartMs
+                        )
+                    )
 
                     // 1. INSTANT Clipboard Copy (ONLY for fresh OTP or genuine resend, NEVER on simultaneous dual arrival!)
                     if (!isDualArrival && settingsManager.isClipboardCopyEnabled()) {
@@ -122,31 +189,30 @@ class SmsReceiver : BroadcastReceiver() {
                         )
                     }
 
-                    val nowMs = System.currentTimeMillis()
-                    val defaultExpiry = nowMs + 10 * 60 * 1000L
-                    val validExpiry = extractedOtp.expiresAt?.takeIf { it > nowMs + 30_000L } ?: defaultExpiry
-
                     try {
-                        // Broadcast to PC immediately in true parallel on IO dispatcher before SQLCipher Room write
                         val firebaseManager = (appContext.applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
                             ?: FirebaseManager()
                         val allKeys = settingsManager.getAllLinkedDeviceKeys()
                         val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(appContext)
                         val broadcastDeferred = async(Dispatchers.IO) {
                             if (allKeys.isEmpty()) emptyList()
-                            else firebaseManager.broadcastOtp(
-                                otpCode = otpCode,
-                                sender = sender,
-                                activeDeviceKeys = allKeys,
-                                expiresAt = validExpiry,
-                                isPhoneInteractive = isInteractive,
-                                messageBody = fullText
-                            )
+                            else {
+                                if (isDualArrival) kotlinx.coroutines.delay(450L)
+                                firebaseManager.broadcastOtp(
+                                    otpCode = otpCode,
+                                    sender = sender,
+                                    activeDeviceKeys = allKeys,
+                                    expiresAt = validExpiry,
+                                    isPhoneInteractive = isInteractive,
+                                    messageBody = fullText,
+                                    burstChannels = burstChannelsStr
+                                )
+                            }
                         }
 
                         val db = AppDatabase.getDatabase(appContext)
 
-                        // Local Room Database Insertion & Channel Merge
+                        // Local Room Database Insertion & Channel Merge (preserves SMS parsed expiry/sender if notification raced ahead)
                         AppDatabase.insertMutex.withLock {
                             val existing = db.otpDao().getOtpByCodeRecent(otpCode, System.currentTimeMillis() - 10 * 60 * 1000L)
                             if (existing == null || isResentDuplicate) {
@@ -167,8 +233,11 @@ class SmsReceiver : BroadcastReceiver() {
                                     existingParts.add("SMS")
                                 }
                                 val mergedAccount = existingParts.distinct().joinToString(" + ")
+                                val betterExpiry = if (extractedOtp.expiresAt != null) validExpiry else existing.expiresAt
                                 val updated = existing.copy(
                                     account = mergedAccount,
+                                    sender = if (sender.isNotBlank()) sender else existing.sender,
+                                    expiresAt = betterExpiry,
                                     receivedAt = System.currentTimeMillis()
                                 )
                                 db.otpDao().updateOtp(updated)
@@ -195,6 +264,16 @@ class SmsReceiver : BroadcastReceiver() {
                             sentDeviceNames.joinToString(", ")
                         } else {
                             null
+                        }
+
+                        val finalLatency = System.currentTimeMillis() - evalStartMs
+                        com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.updateById(traceId) { prev ->
+                            when {
+                                isDualArrival -> prev.copy(latencyMs = finalLatency)
+                                allKeys.isEmpty() -> prev.copy(stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.LOCAL_ONLY, routeOutcome = "No PC linked (Local Only)", latencyMs = finalLatency)
+                                sentDeviceNames.isNotEmpty() -> prev.copy(stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.DELIVERED, routeOutcome = "Sent -> ${sentDeviceNames.joinToString(", ")}", latencyMs = finalLatency)
+                                else -> prev.copy(stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.LOCAL_ONLY, routeOutcome = if (isInteractive) "Phone Active (Kept on Phone)" else "No active online PC (Local Only)", latencyMs = finalLatency)
+                            }
                         }
 
                         if (sentToDevicesString != null) {

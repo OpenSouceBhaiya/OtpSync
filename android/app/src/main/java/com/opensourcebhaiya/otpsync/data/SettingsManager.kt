@@ -321,6 +321,26 @@ class SettingsManager(context: Context) {
         sharedPreferences.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
+    fun recordExtractionOutcome(extracted: Boolean) {
+        val attempts = sharedPreferences.getInt("otp_eval_attempts", 0) + 1
+        val successes = sharedPreferences.getInt("otp_eval_successes", 0) + if (extracted) 1 else 0
+        sharedPreferences.edit()
+            .putInt("otp_eval_attempts", attempts)
+            .putInt("otp_eval_successes", successes)
+            .apply()
+    }
+
+    fun getRealSuccessRateFormatted(totalCapturedInDb: Int): String {
+        val attempts = sharedPreferences.getInt("otp_eval_attempts", 0)
+        val successes = sharedPreferences.getInt("otp_eval_successes", 0)
+        if (attempts <= 0) {
+            return if (totalCapturedInDb > 0) "100%" else "—"
+        }
+        val pct = ((successes.toDouble() / attempts.toDouble()) * 100.0).coerceIn(0.0, 100.0)
+        val rounded = kotlin.math.round(pct * 10.0) / 10.0
+        return if (rounded % 1.0 == 0.0) "${rounded.toInt()}%" else "${rounded}%"
+    }
+
     fun getLinkedDeviceName(uuid: String): String {
         val customName = sharedPreferences.getString("device_name_$uuid", null)?.trim()
         if (!customName.isNullOrEmpty()) return customName

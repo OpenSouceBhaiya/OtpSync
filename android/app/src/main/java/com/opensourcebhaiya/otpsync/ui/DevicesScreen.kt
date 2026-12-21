@@ -99,7 +99,7 @@ fun DevicesScreen(
                         viewModel.renameLinkedDevice(showRenameDialog!!.id, trimmed)
                         showRenameDialog = null
                     } else {
-                        com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Device name cannot be empty", android.widget.Toast.LENGTH_SHORT)
+                        com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, com.opensourcebhaiya.otpsync.data.AppStrings.get("device_name_empty_toast", currentLang), android.widget.Toast.LENGTH_SHORT)
                     }
                 }) {
                     Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("save_btn", currentLang), color = Color(0xFF00FFA3))
@@ -189,7 +189,7 @@ fun DevicesScreen(
                                 try {
                                     localUriHandler.openUri("https://www.opensourcebhaiya.com/apps/otpsync")
                                 } catch (_: Exception) {
-                                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Unable to open browser", android.widget.Toast.LENGTH_SHORT)
+                                    com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, com.opensourcebhaiya.otpsync.data.AppStrings.get("unable_open_browser", currentLang), android.widget.Toast.LENGTH_SHORT)
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00FFA3), contentColor = Color.Black),
@@ -281,7 +281,8 @@ fun DevicesScreen(
                                             Spacer(modifier = Modifier.width(6.dp))
                                             val showJustNow = device.onlineSinceMs > 0L && (nowWallMs - device.onlineSinceMs) in 0L until 120_000L
                                             val statusBase = com.opensourcebhaiya.otpsync.data.AppStrings.get("active_status", currentLang)
-                                            val timeText = if (showJustNow) "$statusBase • Just now" else statusBase
+                                            val justNowStr = com.opensourcebhaiya.otpsync.data.AppStrings.get("just_now", currentLang)
+                                            val timeText = if (showJustNow) "$statusBase • $justNowStr" else statusBase
                                             Text(timeText, color = Color(0xFF00FFA3), fontSize = 12.sp)
                                         }
                                     }
@@ -309,7 +310,8 @@ fun DevicesScreen(
                                 viewModel.unlinkLinkedDevice(device.id)
                             }
                             deletingDeviceIds = deletingDeviceIds - device.id
-                            com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Session for '${device.name}' was securely terminated.", android.widget.Toast.LENGTH_SHORT)
+                            val termMsg = String.format(com.opensourcebhaiya.otpsync.data.AppStrings.get("session_terminated_fmt", currentLang), device.name)
+                            com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, termMsg, android.widget.Toast.LENGTH_SHORT)
                         }
                     }
                 }
@@ -350,7 +352,8 @@ fun DevicesScreen(
                 } else if (liveSelectedDevice.status == "active") {
                     val showJustNow = liveSelectedDevice.onlineSinceMs > 0L && (nowWallMs - liveSelectedDevice.onlineSinceMs) in 0L until 120_000L
                     val statusBase = com.opensourcebhaiya.otpsync.data.AppStrings.get("active_status", currentLang)
-                    Text(if (showJustNow) "$statusBase • Just now" else statusBase, color = Color(0xFF00FFA3), fontSize = 13.sp)
+                    val justNowStr = com.opensourcebhaiya.otpsync.data.AppStrings.get("just_now", currentLang)
+                    Text(if (showJustNow) "$statusBase • $justNowStr" else statusBase, color = Color(0xFF00FFA3), fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(4.dp))
                 }
                 val timeText = if (liveSelectedDevice.lastOtpCapturedTime != null) "${com.opensourcebhaiya.otpsync.data.AppStrings.get("last_captured_prefix", currentLang)} ${liveSelectedDevice.lastOtpCapturedTime}" else "${com.opensourcebhaiya.otpsync.data.AppStrings.get("linked_on_prefix", currentLang)} ${liveSelectedDevice.dateLinked}"
@@ -363,7 +366,8 @@ fun DevicesScreen(
                         val deviceToUnlink = liveSelectedDevice
                         showBottomSheet = false
                         viewModel.unlinkLinkedDevice(deviceToUnlink.id)
-                        com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Session for '${deviceToUnlink.name}' was securely terminated.", android.widget.Toast.LENGTH_SHORT)
+                        val termMsg = String.format(com.opensourcebhaiya.otpsync.data.AppStrings.get("session_terminated_fmt", currentLang), deviceToUnlink.name)
+                        com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, termMsg, android.widget.Toast.LENGTH_SHORT)
                     },
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4A4A)),

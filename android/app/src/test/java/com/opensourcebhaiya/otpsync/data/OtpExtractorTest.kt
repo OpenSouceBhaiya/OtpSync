@@ -736,5 +736,53 @@ class OtpExtractorTest {
         val text = "For help call 1-800-123-4567. Your login OTP is 849201."
         assertEquals("849201", OtpExtractor.extractOtp(null, "Bank", text, null, 0L)?.code)
     }
+
+    @Test
+    fun testBattlenetNotificationAndEmailAlphanumericOtp() {
+        val notif = "Battle.net\nBattle.net Account Verification\nN2F6T6"
+        assertEquals("N2F6T6", OtpExtractor.extractOtp(notif)?.code)
+
+        val now = System.currentTimeMillis()
+        val email = """
+            Here's your security code:
+            L65XL2
+            Hello Computerate!
+            We've received a security request from your Battle.net Account. Please use the code above to verify your access to your account.
+            Note: The code will expire in 10 minutes, so please verify soon!
+            Enjoy your adventures!
+            Blizzard Entertainment
+            Online Privacy Policy
+            This is an email that is sent regardless of whether or not you accept advertising mail.
+            If you have any questions or concerns please visit the Battle.net Support Site.
+            Blizzard Entertainment Co., Ltd. 15th floor of Parnas Tower 521 Teheranro, Gangnam-gu, Seoul, Korea 06164
+        """.trimIndent()
+        val res = OtpExtractor.extractOtp("Battle.net Account Verification", email, null, now)
+        assertEquals("L65XL2", res?.code)
+        assertEquals(now + 10 * 60 * 1000L, res?.expiresAt)
+    }
+
+    @Test
+    fun testConflictingExpiryAndNonExpiryMonthsGuard() {
+        val now = System.currentTimeMillis()
+        val conflict = "Your verification code is 748291. Valid for 5 minutes. Code expires in 2 minutes."
+        val resConflict = OtpExtractor.extractOtp(null, conflict, null, now)
+        assertEquals("748291", resConflict?.code)
+        assertEquals(now + 2 * 60 * 1000L, resConflict?.expiresAt)
+
+        val monthsTrap = "Your verification code is 639184. Promo valid for 3 months."
+        val resMonths = OtpExtractor.extractOtp(null, monthsTrap, null, now)
+        assertEquals("639184", resMonths?.code)
+        org.junit.Assert.assertNull(resMonths?.expiresAt)
+
+        val arabicDual = "رمز التحقق هو 582910 صالح لمدة دقيقتين"
+        val resArabic = OtpExtractor.extractOtp(null, arabicDual, null, now)
+        assertEquals("582910", resArabic?.code)
+        assertEquals(now + 2 * 60 * 1000L, resArabic?.expiresAt)
+
+        val koreanSec = "[테스트] 본인인증번호는 [482910]입니다. 45초 이내 유효"
+        val resKorean = OtpExtractor.extractOtp(null, koreanSec, null, now)
+        assertEquals("482910", resKorean?.code)
+        assertEquals(now + 45 * 1000L, resKorean?.expiresAt)
+    }
 }
 

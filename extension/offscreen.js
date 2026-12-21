@@ -43,6 +43,9 @@ function applySseMutation(baseObj, pathStr, data) {
 
 let lastPulseOkMs = 0;
 let pulseInFlight = false;
+let consecutivePulseFailures = 0;
+let otpSetupSeq = 0;
+let deviceSetupSeq = 0;
 
 let pulseFn = null;
 let setupOtpFn = null;
@@ -52,6 +55,7 @@ function startHeartbeatLoop(uuid) {
     if (!uuid) return;
     currentUuid = uuid;
     suppressUnloadInactive = false;
+    consecutivePulseFailures = 0;
     if (heartbeatInterval) clearInterval(heartbeatInterval);
 
     const pulse = async (markActive = false) => {
@@ -60,6 +64,10 @@ function startHeartbeatLoop(uuid) {
         try {
             const session = await OtpSyncAuth.getFirebaseAuthSession().catch(() => null);
             if (!session || !session.idToken) {
+                consecutivePulseFailures++;
+                if (consecutivePulseFailures >= 2) {
+                    notifyBg('network_probe_failed');
+                }
                 return;
             }
             currentIdToken = session.idToken;
@@ -72,14 +80,28 @@ function startHeartbeatLoop(uuid) {
             }
             const res = await OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, {
                 method: 'PATCH',
-                timeoutMs: 6000,
+                timeoutMs: 3500,
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(bodyObj)
             });
             if (res && res.ok) {
+                const wasDegraded = consecutivePulseFailures >= 2 || lastPulseOkMs === 0;
+                consecutivePulseFailures = 0;
                 lastPulseOkMs = Date.now();
+                if (wasDegraded) {
+                    notifyBg('network_probe_ok');
+                }
+            } else {
+                consecutivePulseFailures++;
+                if (consecutivePulseFailures >= 2) {
+                    notifyBg('network_probe_failed');
+                }
             }
         } catch (_) {
+            consecutivePulseFailures++;
+            if (consecutivePulseFailures >= 2) {
+                notifyBg('network_probe_failed');
+            }
         } finally {
             pulseInFlight = false;
         }
@@ -177,9 +199,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     if (message.type === 'copy-data-to-clipboard') {
         const textToCopy = message.data;
-        
-        // Play iPhone "ting" glass chime for genuine OTP codes (not clipboard clear spaces)
-        if (textToCopy && textToCopy.trim().length > 0) {
+        if (textToCopy && textToCopy.trim().length > 0 && message.playChime !== false) {
             playIphoneTing();
         }
 
@@ -187,7 +207,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(textToCopy)
                 .then(() => {
-                    chrome.runtime.sendMessage({ target: 'background', type: 'copy-complete' }).catch(() => {});
                     sendResponse({ success: true });
                 })
                 .catch(() => {
@@ -198,7 +217,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     textEl.select();
                     textEl.setSelectionRange(0, 99999);
                     document.execCommand('copy');
-                    chrome.runtime.sendMessage({ target: 'background', type: 'copy-complete' }).catch(() => {});
                     sendResponse({ success: true });
                 });
             return true; // async response
@@ -210,7 +228,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             textEl.setSelectionRange(0, 99999);
             document.execCommand('copy');
 
-            chrome.runtime.sendMessage({ target: 'background', type: 'copy-complete' }).catch(() => {});
             sendResponse({ success: true });
             return true;
         }
@@ -295,13 +312,15 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
 
     async function setupOtp(forceAuthRefresh = false) {
         if (currentUuid !== uuid) return;
+        const mySeq = ++otpSetupSeq;
         if (otpReconnectTimer) { clearTimeout(otpReconnectTimer); otpReconnectTimer = null; }
         if (otpSse) {
             try { otpSse.close(); } catch(_) {}
             otpSse = null;
         }
         const session = await OtpSyncAuth.getFirebaseAuthSession(forceAuthRefresh).catch(() => null);
-        if (!session || !session.idToken || currentUuid !== uuid) {
+        if (mySeq !== otpSetupSeq || currentUuid !== uuid) return;
+        if (!session || !session.idToken) {
             if (!otpReconnectTimer && currentUuid === uuid) {
                 otpReconnectTimer = setTimeout(() => setupOtp(false), 2000);
             }
@@ -349,13 +368,15 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
 
     async function setupDevice(forceAuthRefresh = false) {
         if (currentUuid !== uuid) return;
+        const mySeq = ++deviceSetupSeq;
         if (deviceReconnectTimer) { clearTimeout(deviceReconnectTimer); deviceReconnectTimer = null; }
         if (deviceSse) {
             try { deviceSse.close(); } catch(_) {}
             deviceSse = null;
         }
         const session = await OtpSyncAuth.getFirebaseAuthSession(forceAuthRefresh).catch(() => null);
-        if (!session || !session.idToken || currentUuid !== uuid) {
+        if (mySeq !== deviceSetupSeq || currentUuid !== uuid) return;
+        if (!session || !session.idToken) {
             if (!deviceReconnectTimer && currentUuid === uuid) {
                 deviceReconnectTimer = setTimeout(() => setupDevice(false), 2000);
             }
@@ -467,8 +488,9 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
     if (tokenRefreshInterval) clearInterval(tokenRefreshInterval);
     tokenRefreshInterval = setInterval(async () => {
         if (currentUuid !== uuid) return;
+        const prevToken = currentIdToken;
         const session = await OtpSyncAuth.getFirebaseAuthSession(true).catch(() => null);
-        if (session && session.idToken) {
+        if (session && session.idToken && session.idToken !== prevToken) {
             currentIdToken = session.idToken;
             setupOtp(false);
             setupDevice(false);

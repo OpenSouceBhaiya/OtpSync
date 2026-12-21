@@ -55,9 +55,10 @@ class BiometricHelper(private val activity: FragmentActivity) {
             })
 
         try {
+            val lang = com.opensourcebhaiya.otpsync.data.SettingsManager(activity).getAppLanguage()
             val promptInfo = BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Unlock OTP Sync")
-                .setSubtitle("Confirm your screen lock to proceed")
+                .setTitle(com.opensourcebhaiya.otpsync.data.AppStrings.get("unlock_otp_sync_title", lang))
+                .setSubtitle(com.opensourcebhaiya.otpsync.data.AppStrings.get("confirm_screen_lock", lang))
                 .setAllowedAuthenticators(authenticators)
                 .build()
 

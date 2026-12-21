@@ -20,11 +20,17 @@ function generateAESKey() {
     return btoa(binary);
 }
 
+function t(key, fallback) {
+    return (window.I18N && typeof window.I18N.getTranslation === 'function')
+        ? window.I18N.getTranslation(key)
+        : (fallback || key);
+}
+
 function timeAgo(ts) {
-    const diff = Math.floor((Date.now() - ts) / 1000);
-    if (diff < 60) return `${diff}s ago`;
-    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-    return `${Math.floor(diff / 3600)}h ago`;
+    const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diff < 60) return `${diff} ${t('ago_sec', 'sec ago')}`;
+    if (diff < 3600) return `${Math.floor(diff / 60)} ${t('ago_min', 'min ago')}`;
+    return `${Math.floor(diff / 3600)} ${t('ago_hr', 'hr ago')}`;
 }
 
 // ─── Wave Emoji Animation ────────────────────────────────────────────────────
@@ -65,7 +71,11 @@ function renderGreeting(nameOverride) {
     if (!timeEl) return;
 
     const hour = new Date().getHours();
-    const timeGreet = hour < 12 ? 'Good Morning' : hour < 17 ? 'Good Afternoon' : 'Good Evening';
+    const timeGreet = hour < 12
+        ? t('good_morning', 'Good Morning')
+        : hour < 17
+            ? t('good_afternoon', 'Good Afternoon')
+            : t('good_evening', 'Good Evening');
 
     function setName(name) {
         if (name) {
@@ -97,7 +107,7 @@ function clearOtpHistoryTimers() {
 }
 
 function formatCountdown(msRemaining) {
-    if (msRemaining <= 0) return { text: 'Expired', color: '#EF4444' };
+    if (msRemaining <= 0) return { text: t('expired_tag', 'Expired'), color: '#EF4444' };
     const totalSecs = Math.floor(msRemaining / 1000);
     const mins = Math.floor(totalSecs / 60);
     const secs = totalSecs % 60;
@@ -134,19 +144,19 @@ function renderOtpHistory(force = false) {
         section.classList.remove('hidden');
         container.innerHTML = '';
 
-        history.forEach(item => {
+        history.forEach((item, idx) => {
             const div = document.createElement('div');
             div.className = 'otp-history-item';
 
             const clipboardSvg = `<svg class="otp-copy-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8E8A9F" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
 
-            // Build timer pill element id so we can update it
-            const timerId = `timer-${item.time}`;
+            // Build timer pill element id uniquely (index + timestamp avoids Date.now() collisions)
+            const timerId = `timer-${idx}-${item.time}`;
             const expiresAt = item.expiresAt || (item.time + 10 * 60 * 1000);
             const initialCountdown = formatCountdown(expiresAt - Date.now());
 
             const isDup = Boolean(item.isDuplicate);
-            const badgeHtml = isDup ? `<span style="font-size:10px;font-weight:600;padding:2px 7px;border-radius:6px;background:rgba(0,255,163,0.15);color:#00FFA3;border:1px solid rgba(0,255,163,0.3);letter-spacing:0.3px;white-space:nowrap;">Same OTP · Copied</span>` : '';
+            const badgeHtml = isDup ? `<span style="font-size:10px;font-weight:600;padding:2px 7px;border-radius:6px;background:rgba(0,255,163,0.15);color:#00FFA3;border:1px solid rgba(0,255,163,0.3);letter-spacing:0.3px;white-space:nowrap;">${escapeHtml(t('ext_same_otp_copied', 'Same OTP · Copied'))}</span>` : '';
 
             div.innerHTML = `
                 <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -154,7 +164,7 @@ function renderOtpHistory(force = false) {
                         <div class="otp-history-code">${escapeHtml(item.otp)}</div>
                         ${badgeHtml}
                     </div>
-                    <div class="otp-copy-btn" title="Copy OTP">${clipboardSvg}</div>
+                    <div class="otp-copy-btn" title="${escapeHtml(t('ext_copy_otp_title', 'Copy OTP'))}">${clipboardSvg}</div>
                 </div>
                 <div class="otp-history-meta" style="display:flex;justify-content:space-between;align-items:center;">
                     <span><span class="otp-history-sender">${escapeHtml(item.sender)}</span> · <span>${timeAgo(item.time)}</span></span>
@@ -228,33 +238,31 @@ async function getDeviceName() {
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', async () => {
-    // Initialize connectivity state explicitly
-    window.isFetchOffline = !navigator.onLine;
+    // Initialize connectivity state from both browser status and background probe state
+    const initialNet = await chrome.storage.local.get(['internetOffline']).catch(() => ({}));
+    window.isFetchOffline = !navigator.onLine || Boolean(initialNet && initialNet.internetOffline);
     window.consecutiveFetchFailures = 0;
     window.currentDeviceStatus = null;
     window.statusLoopActive = false;
 
-    // The ONLY reliable source of truth for PC internet: browser events
     window.addEventListener('offline', () => {
-        logDebug('Browser went offline → showing Connection Lost overlay');
         window.isFetchOffline = true;
+        chrome.storage.local.set({ internetOffline: true }).catch(() => {});
         if (typeof window.updateNetworkStatus === 'function') window.updateNetworkStatus();
-        chrome.runtime.sendMessage({ action: "force_icon", state: "warning" }).catch(() => {});
+        chrome.runtime.sendMessage({ action: "offline_detected" }).catch(() => {});
     });
     window.addEventListener('online', () => {
-        logDebug('Browser came back online → hiding overlay');
         window.isFetchOffline = false;
+        chrome.storage.local.set({ internetOffline: false }).catch(() => {});
         if (typeof window.updateNetworkStatus === 'function') window.updateNetworkStatus();
         chrome.runtime.sendMessage({ action: "online_check" }).catch(() => {});
     });
 
-    // Clear stale errors (only keep last 10 minutes)
-    chrome.storage.local.get(['globalErrors'], (data) => {
-        if (chrome.runtime.lastError || !data) return;
-        const TEN_MIN = 10 * 60 * 1000;
-        const fresh = ((data && Array.isArray(data.globalErrors)) ? data.globalErrors : []).filter(e => Date.now() - e.time < TEN_MIN);
-        chrome.storage.local.set({ globalErrors: fresh }, () => updateGlobalErrors());
-    });
+    // Wire localized titles on icon buttons
+    const waveWrap = document.getElementById('wave-btn');
+    if (waveWrap) waveWrap.title = t('ext_wave_title', 'Click to wave!');
+    const langBtnTitle = document.getElementById('lang-dropdown-btn');
+    if (langBtnTitle) langBtnTitle.title = t('change_app_language_sub', 'Change Language');
 
     // Initialize custom sleek language dropdown selector
     function initLanguageSelector() {
@@ -505,19 +513,23 @@ document.addEventListener('DOMContentLoaded', async () => {
                 showTerminatedView();
                 return;
             }
+            const wasOffline = window.isFetchOffline;
             window.consecutiveFetchFailures = 0;
-            if (window.isFetchOffline && navigator.onLine) {
+            if (wasOffline && navigator.onLine) {
                 window.isFetchOffline = false;
+                chrome.storage.local.set({ internetOffline: false }).catch(() => {});
                 if (typeof window.updateNetworkStatus === 'function') window.updateNetworkStatus();
+                chrome.runtime.sendMessage({ action: "online_check" }).catch(() => {});
             }
             applyStatusData(data);
         } catch (e) {
             window.consecutiveFetchFailures++;
-            if (window.consecutiveFetchFailures >= 3) {
+            if (window.consecutiveFetchFailures >= 2) {
                 window.isFetchOffline = true;
+                chrome.storage.local.set({ internetOffline: true }).catch(() => {});
                 if (typeof window.updateNetworkStatus === 'function') window.updateNetworkStatus();
+                chrome.runtime.sendMessage({ action: "offline_detected" }).catch(() => {});
             }
-            // Suppress the console warning to keep the console clean as requested by the user
         }
         if (window.statusLoopActive) {
             setTimeout(() => checkDeviceStatus(uuid), 2000);
@@ -592,14 +604,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                 renderGreeting(nameToShow);
             }
             if (statusIndicator) statusIndicator.className = 'status-dot-container failing';
-            if (statusText) statusText.textContent = "No Accounts Linked";
+            if (statusText) statusText.textContent = t('ext_no_accounts_title', 'No Accounts Linked');
             if (logoContainer) logoContainer.classList.add('status-error');
         } else if (data.syncEnabled === false || data.status === 'paused') {
             switchToView('paused-view');
             renderGreeting(nameToShow);
-            if (pausedSubtitle) pausedSubtitle.textContent = "Sync is paused. Enable the master sync switch in the OTP Sync Android app.";
+            if (pausedSubtitle) pausedSubtitle.textContent = t('ext_sync_paused_sub', 'Sync is currently paused on your phone.');
             if (statusIndicator) statusIndicator.className = 'status-dot-container warning';
-            if (statusText) statusText.textContent = "Sync Paused";
+            if (statusText) statusText.textContent = t('ext_sync_paused', 'Sync Paused');
             if (logoContainer) logoContainer.classList.add('status-warning');
         } else {
             const linkedView = document.getElementById('linked-view');
@@ -609,7 +621,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 renderGreeting(nameToShow);
             }
             if (statusIndicator) statusIndicator.className = 'status-dot-container working';
-            if (statusText) statusText.textContent = "System Active";
+            if (statusText) statusText.textContent = t('system_active', 'System Active');
             if (logoContainer) logoContainer.classList.add('status-active');
         }
 
@@ -636,7 +648,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function hideAll() {
-        ['linked-view', 'terminated-view', 'paused-view', 'no-accounts-view', 'unlinked-view', 'update-view'].forEach(id => {
+        ['linked-view', 'terminated-view', 'paused-view', 'unlinked-view'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.classList.add('hidden');
         });
@@ -746,32 +758,37 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         updateTimerUI();
 
+        let qrRefreshInFlight = false;
         window.timerInterval = setInterval(async () => {
             let timeLeft = updateTimerUI();
-            if (timeLeft <= 0) {
-                // Prevent overwriting uuid/aesKey if phone just scanned in the final second or poll is in flight
-                const currentData = await chrome.storage.local.get(['linked']);
-                if (currentData.linked || isPollInFlight) {
-                    if (currentData.linked) clearInterval(window.timerInterval);
-                    return;
-                }
+            if (timeLeft <= 0 && !qrRefreshInFlight) {
+                qrRefreshInFlight = true;
                 try {
-                    const lastCheck = await OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, { cache: 'no-store', timeoutMs: 3000 });
-                    if (lastCheck.ok) {
-                        const checked = await lastCheck.json();
-                        if (checked && checked.dateLinked) {
-                            clearInterval(window.timerInterval);
-                            return;
-                        }
+                    const currentData = await chrome.storage.local.get(['linked']);
+                    if (currentData.linked || isPollInFlight) {
+                        if (currentData.linked) clearInterval(window.timerInterval);
+                        return;
                     }
-                } catch (_) {}
-                uuid = generateUUID();
-                aesKey = generateAESKey();
-                qrExpiresAt = Date.now() + (180 * 1000); // 3 minutes
-                await chrome.storage.local.set({ uuid, aesKey, qrExpiresAt, linked: false });
-                await renderQR(uuid, aesKey);
-                clearInterval(pollInterval);
-                pollForLink(uuid, aesKey);
+                    try {
+                        const lastCheck = await OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${uuid}.json`, { cache: 'no-store', timeoutMs: 3000 });
+                        if (lastCheck.ok) {
+                            const checked = await lastCheck.json();
+                            if (checked && checked.dateLinked) {
+                                clearInterval(window.timerInterval);
+                                return;
+                            }
+                        }
+                    } catch (_) {}
+                    uuid = generateUUID();
+                    aesKey = generateAESKey();
+                    qrExpiresAt = Date.now() + (180 * 1000); // 3 minutes
+                    await chrome.storage.local.set({ uuid, aesKey, qrExpiresAt, linked: false });
+                    await renderQR(uuid, aesKey);
+                    clearInterval(pollInterval);
+                    pollForLink(uuid, aesKey);
+                } finally {
+                    qrRefreshInFlight = false;
+                }
             }
         }, 1000);
 
@@ -788,8 +805,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (isPollInFlight) return;
             isPollInFlight = true;
             try {
-                const response = await OtpSyncAuth.authFetch(firebaseUrl, { cache: 'no-store' });
-                if (!response.ok) return;
+                const response = await OtpSyncAuth.authFetch(firebaseUrl, { cache: 'no-store', timeoutMs: 4000 });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const wasOffline = window.isFetchOffline;
+                window.consecutiveFetchFailures = 0;
+                if (wasOffline && navigator.onLine) {
+                    window.isFetchOffline = false;
+                    chrome.storage.local.set({ internetOffline: false }).catch(() => {});
+                    if (typeof window.updateNetworkStatus === 'function') window.updateNetworkStatus();
+                }
                 const data = await response.json();
 
                 if (data && data.dateLinked) {
@@ -812,7 +836,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                     startStatusLoop(uuid);
                 }
             } catch (e) {
-                // Suppress console warning to keep console clean
+                window.consecutiveFetchFailures++;
+                if (window.consecutiveFetchFailures >= 2) {
+                    window.isFetchOffline = true;
+                    chrome.storage.local.set({ internetOffline: true }).catch(() => {});
+                    if (typeof window.updateNetworkStatus === 'function') window.updateNetworkStatus();
+                }
             } finally {
                 isPollInFlight = false;
             }
@@ -858,11 +887,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                             <line x1="12" y1="20" x2="12.01" y2="20"></line>
                         `;
                     }
-                    if (title) { title.textContent = 'Connection Lost'; title.style.color = '#FFF'; }
-                    if (desc) { desc.textContent = 'Your PC lost internet. Waiting to resume sync...'; }
+                    if (title) { title.textContent = t('ext_conn_lost', 'Connection Lost'); title.style.color = '#FFF'; }
+                    if (desc) { desc.textContent = t('ext_conn_lost_desc', 'Your PC lost internet. Waiting to resume sync...'); }
                 }
                 if (statusIndicator) statusIndicator.className = 'status-dot-container warning';
-                if (statusText) statusText.textContent = 'Connection Lost';
+                if (statusText) statusText.textContent = t('ext_conn_lost', 'Connection Lost');
                 if (logoContainer) {
                     logoContainer.classList.remove('status-active', 'status-error');
                     logoContainer.classList.add('status-warning');
@@ -891,8 +920,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                         <line x1="12" y1="20" x2="12.01" y2="20"></line>
                     `;
                 }
-                if (title) { title.textContent = 'Connection Restored'; title.style.color = '#10B981'; }
-                if (desc) { desc.textContent = 'Syncing is back online.'; }
+                if (title) { title.textContent = t('ext_conn_restored', 'Connection Restored'); title.style.color = '#10B981'; }
+                if (desc) { desc.textContent = t('ext_conn_restored_desc', 'Syncing is back online.'); }
                 overlayHideTimer = setTimeout(() => {
                     if (window.isFetchOffline) return;
                     fsOverlay.style.opacity = '0';
@@ -908,7 +937,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // ── Phone offline: update status dot only, NEVER block the whole screen ──
             if (window.currentDeviceStatus === 'offline') {
                 if (statusIndicator) statusIndicator.className = 'status-dot-container warning';
-                if (statusText) statusText.textContent = 'App Offline';
+                if (statusText) statusText.textContent = t('ext_app_offline', 'App Offline');
                 if (logoContainer) {
                     logoContainer.classList.remove('status-active', 'status-error');
                     logoContainer.classList.add('status-warning');

@@ -58,7 +58,8 @@ class OtpViewModel(
                     }
                 }
             } catch (e: Exception) {
-                _uiState.value = OtpUiState.Error(e.message ?: "Database read error")
+                val lang = settingsManager.getAppLanguage()
+                _uiState.value = OtpUiState.Error(e.message ?: com.opensourcebhaiya.otpsync.data.AppStrings.get("oops_error", lang))
             }
         }
     }
@@ -89,13 +90,12 @@ class OtpViewModel(
                 _lastScanTime.value = System.currentTimeMillis()
                 if (latest != null) {
                     _uiState.value = OtpUiState.Success(latest)
-                } else if (!settingsManager.isSyncEnabled()) {
-                    _uiState.value = OtpUiState.Error("Notification Engine is currently paused.")
                 } else if (_uiState.value is OtpUiState.Loading || _uiState.value is OtpUiState.Error || _uiState.value is OtpUiState.SetupRequired) {
                     _uiState.value = if (settingsManager.isConfigured()) OtpUiState.Empty else OtpUiState.SetupRequired
                 }
             } catch (e: Exception) {
-                _uiState.value = OtpUiState.Error(e.message ?: "Failed to load OTPs")
+                val lang = settingsManager.getAppLanguage()
+                _uiState.value = OtpUiState.Error(e.message ?: com.opensourcebhaiya.otpsync.data.AppStrings.get("oops_error", lang))
             } finally {
                 _isSyncing.value = false
             }

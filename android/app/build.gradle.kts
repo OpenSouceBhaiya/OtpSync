@@ -153,21 +153,7 @@ dependencies {
     // ── Networking ────────────────────────────────────────────────────────────
     // Retrofit: type-safe HTTP client. Turns interface functions into API calls.
     // OkHttp: the underlying HTTP engine. Handles connections, timeouts, caching.
-    // Gson converter: converts JSON responses to Kotlin data classes.
-    implementation("com.squareup.retrofit2:retrofit:2.11.0")
-    implementation("com.squareup.retrofit2:converter-gson:2.11.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
-    implementation("com.google.code.gson:gson:2.10.1")
-
-    // ── Autofill ─────────────────────────────────────────────────────────────
-    implementation("androidx.autofill:autofill:1.1.0")
-
-    // ── DataStore ─────────────────────────────────────────────────────────────
-    // Async, Kotlin-native alternative to SharedPreferences for non-sensitive
-    // settings (poll interval, theme preference). Sensitive data (API key,
-    // server URL) stays in EncryptedSharedPreferences.
-    implementation("androidx.datastore:datastore-preferences:1.1.1")
 
     // ── Splash Screen ─────────────────────────────────────────────────────────
     implementation("androidx.core:core-splashscreen:1.0.1")

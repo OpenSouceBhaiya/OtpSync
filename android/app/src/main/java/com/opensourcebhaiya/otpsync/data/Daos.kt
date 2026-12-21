@@ -11,12 +11,6 @@ interface OtpDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertOtp(otp: OtpEntity): Long
 
-    @Query("SELECT * FROM otps WHERE isUsed = 0 ORDER BY receivedAt DESC")
-    fun getUnreadOtps(): Flow<List<OtpEntity>>
-
-    @Query("SELECT * FROM otps WHERE isUsed = 1 ORDER BY receivedAt DESC")
-    fun getUsedOtps(): Flow<List<OtpEntity>>
-
     @Query("SELECT * FROM otps ORDER BY receivedAt DESC LIMIT 1")
     fun getLatestOtpFlow(): Flow<OtpEntity?>
 
@@ -34,19 +28,5 @@ interface OtpDao {
 
     @Query("UPDATE otps SET isUsed = 1 WHERE id = :id")
     suspend fun markAsUsed(id: String)
-    
-    @Query("SELECT COUNT(*) FROM otps")
-    fun getTotalOtpsCount(): Flow<Int>
-
-    @Query("SELECT sender, COUNT(*) as count FROM otps GROUP BY sender ORDER BY count DESC LIMIT 5")
-    fun getTopSenders(): Flow<List<SenderCount>>
-
-    @Query("SELECT * FROM otps WHERE receivedAt >= :sinceTimestamp")
-    fun getOtpsSince(sinceTimestamp: Long): Flow<List<OtpEntity>>
 }
-
-data class SenderCount(
-    val sender: String,
-    val count: Int
-)
 

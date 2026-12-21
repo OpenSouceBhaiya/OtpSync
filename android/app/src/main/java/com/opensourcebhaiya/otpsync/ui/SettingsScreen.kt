@@ -98,14 +98,11 @@ fun SettingsScreen(
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 lifecycleTrigger++
                 val notifGranted = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
-                val overlayGranted = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) android.provider.Settings.canDrawOverlays(context) else true
-                
-                // Force sync only when OS state changed so we don't overwrite instant_sync_enabled_time on every visit
+
+                // Sync notification listener permission state only; keep clipboardCopyEnabled decoupled
+                // so 1-tap Copy notification works reliably even when Display Over Other Apps is skipped.
                 if (viewModel.isInstantSyncEnabled.value != notifGranted) {
                     viewModel.setInstantSyncEnabled(notifGranted)
-                }
-                if (viewModel.isClipboardCopyEnabled.value != overlayGranted) {
-                    viewModel.setClipboardCopyEnabled(overlayGranted)
                 }
             }
         }
@@ -132,14 +129,11 @@ fun SettingsScreen(
     if (showNotificationDisclosure) {
         AlertDialog(
             onDismissRequest = { showNotificationDisclosure = false },
-            title = { Text("Notification Access Disclosure", fontWeight = FontWeight.Bold, color = TextPrimary) },
+            title = { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("disclosure_notif_title", currentLang), fontWeight = FontWeight.Bold, color = TextPrimary) },
             text = {
                 Column {
                     Text(
-                        "OTP Sync reads incoming notification titles and message text strictly on your device to detect verification codes (OTPs).\n\n" +
-                            "• Non-OTP notifications are ignored locally and never stored.\n" +
-                            "• When linked, detected OTPs are end-to-end encrypted (AES-256-GCM) with your paired PC key before syncing for auto-expiry (30s).\n" +
-                            "• You can revoke this access at any time in Android Settings.",
+                        com.opensourcebhaiya.otpsync.data.AppStrings.get("disclosure_notif_body", currentLang),
                         color = TextSecondary,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -152,7 +146,7 @@ fun SettingsScreen(
                         },
                         contentPadding = PaddingValues(0.dp)
                     ) {
-                        Text("Read Privacy Policy & Terms", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                        Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("disclosure_read_policy", currentLang), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                     }
                 }
             },
@@ -173,12 +167,12 @@ fun SettingsScreen(
                         }
                     }
                 ) {
-                    Text("Continue")
+                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("continue_btn", currentLang))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showNotificationDisclosure = false }) {
-                    Text("Cancel", color = TextSecondary)
+                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("cancel_btn", currentLang), color = TextSecondary)
                 }
             },
             containerColor = MaterialTheme.colorScheme.surface
@@ -480,13 +474,13 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Notification Engine Active",
+                            text = com.opensourcebhaiya.otpsync.data.AppStrings.get("notification_engine_active", currentLang),
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary,
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "Captures OTPs from SMS, WhatsApp, Gmail & all other apps automatically.",
+                            text = com.opensourcebhaiya.otpsync.data.AppStrings.get("notification_engine_desc", currentLang),
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -494,7 +488,7 @@ fun SettingsScreen(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "✓  Works without any Google account\n✓  Captures from any app sending OTPs\n✓  Zero latency — intercepted before you even see it",
+                    text = com.opensourcebhaiya.otpsync.data.AppStrings.get("notification_engine_bullets", currentLang),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
                 )
@@ -696,7 +690,7 @@ fun SettingsScreen(
                                         helper.authenticate(
                                             onSuccess = { viewModel.setBiometricEnabled(true) },
                                             onError = { 
-                                                com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Verification failed: $it", android.widget.Toast.LENGTH_SHORT)
+                                                com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "${com.opensourcebhaiya.otpsync.data.AppStrings.get("verification_failed", currentLang)}: $it", android.widget.Toast.LENGTH_SHORT)
                                             }
                                         )
                                     } else {
@@ -708,11 +702,11 @@ fun SettingsScreen(
                                         helper.authenticate(
                                             onSuccess = { viewModel.setBiometricEnabled(false) },
                                             onError = { 
-                                                com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Verification failed to disable lock: $it", android.widget.Toast.LENGTH_SHORT)
+                                                com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "${com.opensourcebhaiya.otpsync.data.AppStrings.get("verification_failed", currentLang)}: $it", android.widget.Toast.LENGTH_SHORT)
                                             }
                                         )
                                     } else {
-                                        com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Authentication unavailable on this screen", android.widget.Toast.LENGTH_SHORT)
+                                        com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, com.opensourcebhaiya.otpsync.data.AppStrings.get("verification_failed", currentLang), android.widget.Toast.LENGTH_SHORT)
                                     }
                                 }
                             }

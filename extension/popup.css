@@ -335,98 +335,6 @@ h2 { font-size: 17px; font-weight: 600; margin-bottom: 6px; }
     box-shadow: 0 0 24px rgba(245,158,11,0.22);
 }
 
-/* ── Global Error Log ── */
-.error-log-wrapper {
-    background: rgba(255,68,68,0.04);
-    border: 1px solid rgba(255,68,68,0.18);
-    border-radius: 12px;
-    margin-bottom: 16px;
-    overflow: hidden;
-}
-.error-log-wrapper.hidden { display: none; }
-
-.error-log-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 10px 12px 6px;
-    font-size: 13px;
-    font-weight: 700;
-    color: #FF6666;
-}
-
-.error-clear-btn {
-    background: transparent;
-    border: 1px solid rgba(255,68,68,0.3);
-    color: #FF6666;
-    border-radius: 6px;
-    font-size: 11px;
-    padding: 2px 8px;
-    cursor: pointer;
-    font-family: inherit;
-    font-weight: 600;
-}
-.error-clear-btn:hover { background: rgba(255,68,68,0.1); }
-
-.error-diag-btn {
-    background: transparent;
-    border: 1px solid rgba(0,255,163,0.3);
-    color: #00FFA3;
-    border-radius: 6px;
-    font-size: 11px;
-    padding: 2px 8px;
-    cursor: pointer;
-    font-family: inherit;
-    font-weight: 600;
-}
-.error-diag-btn:hover { background: rgba(0,255,163,0.08); }
-
-.error-log-list {
-    max-height: 100px;
-    overflow-y: auto;
-    padding: 4px 12px;
-}
-.error-log-list::-webkit-scrollbar { width: 3px; }
-.error-log-list::-webkit-scrollbar-thumb { background: rgba(255,68,68,0.3); border-radius: 2px; }
-
-.error-log-item {
-    padding: 5px 0;
-    border-bottom: 1px solid rgba(255,68,68,0.08);
-}
-.error-log-item:last-child { border-bottom: none; }
-.error-log-time { font-size: 10px; color: #8E8A9F; display: block; margin-bottom: 2px; }
-.error-log-msg { font-size: 11px; color: #FF8888; line-height: 1.4; }
-
-.error-log-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 6px 12px 10px;
-    gap: 8px;
-}
-
-.error-log-hint {
-    font-size: 10px;
-    color: #8E8A9F;
-    line-height: 1.3;
-    flex: 1;
-}
-
-.error-copy-btn {
-    background: rgba(255,68,68,0.1);
-    border: 1px solid rgba(255,68,68,0.25);
-    color: #FF8888;
-    border-radius: 6px;
-    font-size: 11px;
-    padding: 4px 10px;
-    cursor: pointer;
-    font-family: inherit;
-    font-weight: 600;
-    white-space: nowrap;
-    flex-shrink: 0;
-}
-.error-copy-btn:hover { background: rgba(255,68,68,0.2); }
-
 /* ── Help & Support ── */
 .help-support-section {
     margin-top: 8px;
@@ -697,20 +605,6 @@ h2 { font-size: 17px; font-weight: 600; margin-bottom: 6px; }
 }
 
 /* ── Offline ── */
-#offline-indicator {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    background: rgba(255,74,74,0.1);
-    border: 1px solid rgba(255,74,74,0.2);
-    padding: 4px 10px;
-    border-radius: 12px;
-    font-size: 12px;
-    color: var(--danger);
-    font-weight: 600;
-}
-#offline-indicator.hidden { display: none; }
-
 body.is-offline { overflow: hidden !important; }
 body.is-offline .container > *:not(header):not(#fullscreen-overlay) {
     filter: blur(4px);
@@ -721,16 +615,7 @@ body.is-offline .container header { position: relative; z-index: 10; }
 /* Overlay must never be blurred — it sits on top */
 #fullscreen-overlay { filter: none !important; opacity: 1 !important; }
 
-.blink-red {
-    width: 8px; height: 8px;
-    border-radius: 50%;
-    background: var(--danger);
-    box-shadow: 0 0 8px var(--danger);
-    animation: blink 1s infinite alternate;
-}
-
 /* ── Animations ── */
-@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes pulse { 0% { opacity: 0.4; } 50% { opacity: 1; } 100% { opacity: 0.4; } }
 @keyframes blink { 0% { opacity: 0.3; transform: scale(0.9); } 100% { opacity: 1; transform: scale(1.1); } }
 @keyframes copyCheckAnim { 0% { transform: scale(0.5) rotate(-15deg); opacity: 0; } 50% { transform: scale(1.3) rotate(5deg); opacity: 1; } 100% { transform: scale(1) rotate(0deg); opacity: 1; } }

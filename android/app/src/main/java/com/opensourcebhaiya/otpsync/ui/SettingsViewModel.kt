@@ -53,6 +53,9 @@ class SettingsViewModel(
     fun setAppLanguage(lang: com.opensourcebhaiya.otpsync.data.AppLanguage) {
         settingsManager.setAppLanguage(lang)
         _appLanguage.value = lang
+        try {
+            java.util.Locale.setDefault(java.util.Locale(lang.code))
+        } catch (_: Exception) {}
         // Broadcast language update to all linked devices in Firebase
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val uuids = settingsManager.getLinkedDeviceUuids()
@@ -61,6 +64,8 @@ class SettingsViewModel(
             }
         }
     }
+
+    fun getRealSuccessRate(totalOtps: Int): String = settingsManager.getRealSuccessRateFormatted(totalOtps)
 
     fun setUserPhoneNumber(phone: String) {
         settingsManager.setUserPhoneNumber(phone)
@@ -323,8 +328,10 @@ class SettingsViewModel(
         
         if (terminatedDevices.isNotEmpty()) {
             val names = terminatedDevices.map { it.name }.joinToString(", ")
+            val lang = _appLanguage.value
+            val msg = String.format(com.opensourcebhaiya.otpsync.data.AppStrings.get("session_terminated_fmt", lang), names)
             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Session for '$names' was securely terminated. Please link again.", android.widget.Toast.LENGTH_LONG)
+                com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, msg, android.widget.Toast.LENGTH_LONG)
             }
             terminatedDevices.forEach { 
                 settingsManager.removeLinkedDeviceKey(it.id)
@@ -633,8 +640,6 @@ class SettingsViewModel(
 
         if (enabled) {
             com.opensourcebhaiya.otpsync.service.ServiceHelper.startForegroundService(context)
-        } else {
-            com.opensourcebhaiya.otpsync.service.ServiceHelper.stopForegroundService(context)
         }
     }
     

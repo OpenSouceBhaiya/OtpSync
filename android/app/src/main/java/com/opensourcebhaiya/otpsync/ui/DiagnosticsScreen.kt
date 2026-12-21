@@ -59,10 +59,13 @@ fun DiagnosticsScreen(
     val context = LocalContext.current
     val scrollState = rememberScrollState()
 
-    // Real-time log state
+    // Real-time log & step-by-step pipeline state
     var rawLogs by remember { mutableStateOf("") }
+    var diagTab by remember { mutableStateOf("PIPELINE") } // PIPELINE | TERMINAL
+    var pipelineFilter by remember { mutableStateOf("ALL") } // ALL | SENT | MERGED | REJECTED
     var selectedFilter by remember { mutableStateOf("ALL") } // ALL, SMS, NOTIF, ERROR
     var autoRefresh by remember { mutableStateOf(true) }
+    val pipelineEvents by com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.eventsFlow.collectAsState()
 
     // Test Extractor state
     var testInputText by remember { mutableStateOf("") }
@@ -613,7 +616,7 @@ fun DiagnosticsScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // ─── 3. Live Log Terminal (Placed Below as Requested) ────────────────────
+            // ─── 3. Live Step-by-Step Pipeline Inspector & Raw Engine Terminal ─────
             val infiniteTransition = rememberInfiniteTransition(label = "terminal_pulse")
             val liveAlpha by infiniteTransition.animateFloat(
                 initialValue = 0.4f,
@@ -625,6 +628,246 @@ fun DiagnosticsScreen(
                 label = "live_alpha"
             )
 
+            // View Switcher: Step-by-Step Pipeline vs Raw Log Terminal
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF14111E))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val isPipeline = diagTab == "PIPELINE"
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (isPipeline) PurpleAccent else Color.Transparent)
+                        .clickable { diagTab = "PIPELINE" }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Step-by-Step Timeline (${pipelineEvents.size})",
+                        color = if (isPipeline) Color.White else TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (!isPipeline) PurpleAccent else Color.Transparent)
+                        .clickable { diagTab = "TERMINAL" }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Raw Engine Terminal",
+                        color = if (!isPipeline) Color.White else TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (diagTab == "PIPELINE") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "LIVE PER-OTP TRACE",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = PurpleAccent,
+                            letterSpacing = 1.1.sp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(SuccessGreen.copy(alpha = liveAlpha))
+                        )
+                    }
+                    if (pipelineEvents.isNotEmpty()) {
+                        TextButton(onClick = { com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.clear() }) {
+                            Text("Clear Timeline", color = ErrorRed, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                val filteredPipeline = remember(pipelineEvents, pipelineFilter) {
+                    when (pipelineFilter) {
+                        "SENT" -> pipelineEvents.filter {
+                            it.stage == com.opensourcebhaiya.otpsync.utils.OtpTraceStage.DELIVERED ||
+                            it.stage == com.opensourcebhaiya.otpsync.utils.OtpTraceStage.EXTRACTED ||
+                            it.stage == com.opensourcebhaiya.otpsync.utils.OtpTraceStage.LOCAL_ONLY
+                        }
+                        "MERGED" -> pipelineEvents.filter {
+                            it.stage == com.opensourcebhaiya.otpsync.utils.OtpTraceStage.BURST_MERGED ||
+                            it.stage == com.opensourcebhaiya.otpsync.utils.OtpTraceStage.SUPPRESSED
+                        }
+                        "REJECTED" -> pipelineEvents.filter {
+                            it.stage == com.opensourcebhaiya.otpsync.utils.OtpTraceStage.REJECTED ||
+                            it.stage == com.opensourcebhaiya.otpsync.utils.OtpTraceStage.FAILED_PUSH
+                        }
+                        else -> pipelineEvents
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = pipelineFilter == "ALL",
+                        onClick = { pipelineFilter = "ALL" },
+                        label = { Text("All (${pipelineEvents.size})", fontSize = 12.sp) }
+                    )
+                    FilterChip(
+                        selected = pipelineFilter == "SENT",
+                        onClick = { pipelineFilter = "SENT" },
+                        label = { Text("Extracted", fontSize = 12.sp) }
+                    )
+                    FilterChip(
+                        selected = pipelineFilter == "MERGED",
+                        onClick = { pipelineFilter = "MERGED" },
+                        label = { Text("Burst / Dup", fontSize = 12.sp) }
+                    )
+                    FilterChip(
+                        selected = pipelineFilter == "REJECTED",
+                        onClick = { pipelineFilter = "REJECTED" },
+                        label = { Text("Rejected / Fail", fontSize = 12.sp) }
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (filteredPipeline.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF0E0D15))
+                            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Outlined.Timeline, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(30.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Waiting for incoming SMS / Notifications...",
+                                color = TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Every arriving message will appear here with 4 crystal-clear steps: Intake -> Extractor -> Expiry/Dedup -> PC Route & Latency.",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        filteredPipeline.forEach { ev ->
+                            val stageColor = when (ev.stage) {
+                                com.opensourcebhaiya.otpsync.utils.OtpTraceStage.DELIVERED -> SuccessGreen
+                                com.opensourcebhaiya.otpsync.utils.OtpTraceStage.EXTRACTED -> Color(0xFF38BDF8)
+                                com.opensourcebhaiya.otpsync.utils.OtpTraceStage.BURST_MERGED -> Color(0xFFA78BFA)
+                                com.opensourcebhaiya.otpsync.utils.OtpTraceStage.LOCAL_ONLY -> Color(0xFFFBBF24)
+                                com.opensourcebhaiya.otpsync.utils.OtpTraceStage.SUPPRESSED -> Color(0xFFF97316)
+                                com.opensourcebhaiya.otpsync.utils.OtpTraceStage.REJECTED -> TextSecondary
+                                com.opensourcebhaiya.otpsync.utils.OtpTraceStage.FAILED_PUSH -> ErrorRed
+                            }
+                            val timeStr = remember(ev.timestampMs) {
+                                java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(ev.timestampMs))
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF111019))
+                                    .border(1.dp, stageColor.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+                                    .padding(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(PurpleAccent.copy(alpha = 0.16f))
+                                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                                        ) {
+                                            Text(ev.channel, color = PurpleAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "${ev.sender} · $timeStr",
+                                            color = TextPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(stageColor.copy(alpha = 0.14f))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = "${ev.stage.name} · ${ev.latencyMs}ms",
+                                            color = stageColor,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                if (ev.messagePreview.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = ev.messagePreview,
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "1. Intake: ${ev.reasonDetail.ifBlank { "Evaluated" }}\n" +
+                                           "2. Extractor: ${ev.maskedCode?.let { "$it (${ev.codeLength} chars)" } ?: "No OTP"}\n" +
+                                           "3. Expiry & Dedup: ${ev.expirySummary} · ${ev.dedupStatus}\n" +
+                                           "4. Delivery: ${ev.routeOutcome}",
+                                    color = Color(0xFFD6D2E8),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -862,6 +1105,7 @@ fun DiagnosticsScreen(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Clear Engine Log Terminal", color = ErrorRed, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
+            } // end else (TERMINAL tab)
 
             Spacer(modifier = Modifier.height(20.dp))
 

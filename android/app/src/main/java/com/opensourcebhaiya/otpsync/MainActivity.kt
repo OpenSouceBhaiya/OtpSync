@@ -145,20 +145,32 @@ class MainActivity : FragmentActivity() {
                 var showCrashDialog by androidx.compose.runtime.saveable.rememberSaveable {
                     mutableStateOf(lastCrash != null)
                 }
+                val currentLang by settingsViewModel.appLanguage.collectAsState()
+                val layoutDir = if (currentLang == com.opensourcebhaiya.otpsync.data.AppLanguage.AR) {
+                    androidx.compose.ui.unit.LayoutDirection.Rtl
+                } else {
+                    androidx.compose.ui.unit.LayoutDirection.Ltr
+                }
+                LaunchedEffect(currentLang) {
+                    try {
+                        java.util.Locale.setDefault(java.util.Locale(currentLang.code))
+                    } catch (_: Exception) {}
+                }
 
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides layoutDir) {
             OtpSyncTheme {
                 if (isUnlocked && showCrashDialog && lastCrash != null) {
                     val context = LocalContext.current
                     AlertDialog(
                         onDismissRequest = { },
                         title = { 
-                            Text("Oops! OTP Sync hit a bump \uD83D\uDE1E", fontWeight = FontWeight.Bold, color = Color.White) 
+                            Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("crash_title", currentLang), fontWeight = FontWeight.Bold, color = Color.White) 
                         },
                         text = { 
                             Column {
                                 Text("\"Every bug is a feature waiting to be born.\" \uD83D\uDE80", fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, color = Color(0xFFA1A1AA))
                                 Spacer(modifier = Modifier.height(12.dp))
-                                Text("The app encountered an error. Please report it so we can fix it immediately!", color = Color.White)
+                                Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("crash_body", currentLang), color = Color.White)
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Box(modifier = Modifier
                                     .fillMaxWidth()
@@ -178,7 +190,7 @@ class MainActivity : FragmentActivity() {
                                             label = "Crash Log",
                                             value = lastCrash,
                                             isSensitive = false,
-                                            legacyToastMessage = "Copied"
+                                            legacyToastMessage = com.opensourcebhaiya.otpsync.data.AppStrings.get("copied_label", currentLang)
                                         )
                                     },
                                     modifier = Modifier.fillMaxWidth(),
@@ -192,7 +204,7 @@ class MainActivity : FragmentActivity() {
                                         tint = Color(0xFF00FFA3)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Copy Crash Log", fontWeight = FontWeight.SemiBold)
+                                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("copy_crash_log", currentLang), fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         },
@@ -242,7 +254,7 @@ class MainActivity : FragmentActivity() {
                                     showCrashDialog = false
                                 }
                             }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) {
-                                Text("Report to Developer")
+                                Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("report_developer", currentLang))
                             }
                         },
                         dismissButton = {
@@ -250,21 +262,36 @@ class MainActivity : FragmentActivity() {
                                 crashPrefs.edit().remove("last_crash").apply()
                                 showCrashDialog = false
                             }) {
-                                Text("Dismiss", color = Color.Gray)
+                                Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("dismiss_btn", currentLang), color = Color.Gray)
                             }
                         },
                         containerColor = Color(0xFF1E1926)
                     )
                 } else if (isUnlocked) {
                     val context = LocalContext.current
+                    fun android.net.NetworkCapabilities?.hasValidatedInternet(): Boolean {
+                        return this != null &&
+                            hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                            hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    }
                     val networkObserver = remember {
                         kotlinx.coroutines.flow.callbackFlow {
                             val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
                             val callback = object : android.net.ConnectivityManager.NetworkCallback() {
-                                override fun onAvailable(network: android.net.Network) { trySend(true) }
-                                override fun onLost(network: android.net.Network) { trySend(false) }
+                                override fun onAvailable(network: android.net.Network) {
+                                    val caps = connectivityManager?.getNetworkCapabilities(network)
+                                    trySend(caps.hasValidatedInternet())
+                                }
+                                override fun onLost(network: android.net.Network) {
+                                    val activeCaps = connectivityManager?.getNetworkCapabilities(connectivityManager.activeNetwork)
+                                    trySend(activeCaps.hasValidatedInternet())
+                                }
+                                override fun onBlockedStatusChanged(network: android.net.Network, blocked: Boolean) {
+                                    if (blocked) trySend(false)
+                                    else trySend(connectivityManager?.getNetworkCapabilities(network).hasValidatedInternet())
+                                }
                                 override fun onCapabilitiesChanged(network: android.net.Network, networkCapabilities: android.net.NetworkCapabilities) {
-                                    trySend(networkCapabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET))
+                                    trySend(networkCapabilities.hasValidatedInternet())
                                 }
                             }
                             var registered = false
@@ -281,7 +308,7 @@ class MainActivity : FragmentActivity() {
                                 }
                                 val active = connectivityManager.activeNetwork
                                 val caps = connectivityManager.getNetworkCapabilities(active)
-                                trySend(caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true)
+                                trySend(caps.hasValidatedInternet())
                             } else {
                                 trySend(true)
                             }
@@ -348,7 +375,7 @@ class MainActivity : FragmentActivity() {
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                             Icon(Icons.Default.CheckCircle, contentDescription = "Online", tint = Color(0xFF10B981), modifier = Modifier.size(80.dp))
                                             Spacer(modifier = Modifier.height(16.dp))
-                                            Text("Internet Restored", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                                            Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("internet_restored", currentLang), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp)
                                         }
                                     } else {
                                         val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "pulse")
@@ -380,15 +407,15 @@ class MainActivity : FragmentActivity() {
                                                 Icon(Icons.Default.SignalWifiOff, contentDescription = "Offline", tint = Color(0xFFEF4444), modifier = Modifier.size(64.dp))
                                             }
                                             Spacer(modifier = Modifier.height(16.dp))
-                                            Text("No Internet Connection", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                                            Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("no_internet_conn", currentLang), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp)
                                             Spacer(modifier = Modifier.height(8.dp))
-                                            Text("OTP Sync requires internet to beam codes.", color = Color.Gray, fontSize = 14.sp)
+                                            Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("no_internet_desc", currentLang), color = Color.Gray, fontSize = 14.sp)
                                             Spacer(modifier = Modifier.height(20.dp))
                                             TextButton(onClick = {
                                                 dismissedOffline = true
                                                 showOverlay = false
                                             }) {
-                                                Text("Continue Offline (Local Inbox)", color = Color(0xFFE2C4FF))
+                                                Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("continue_offline", currentLang), color = Color(0xFFE2C4FF))
                                             }
                                         }
                                     }
@@ -404,7 +431,7 @@ class MainActivity : FragmentActivity() {
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
-                            Text("App Locked", style = MaterialTheme.typography.headlineMedium)
+                            Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("app_locked", currentLang), style = MaterialTheme.typography.headlineMedium)
                             Spacer(modifier = Modifier.height(16.dp))
                             if (authError != null) {
                                 Text(authError!!, color = MaterialTheme.colorScheme.error)
@@ -413,10 +440,26 @@ class MainActivity : FragmentActivity() {
                             Button(onClick = {
                                 biometricHelper.authenticate(
                                     onSuccess = { isUnlocked = true },
-                                    onError = { authError = it }
+                                    onError = { msg ->
+                                        // Prevent permanent lockout if OS biometrics/screen lock were later disabled
+                                        val bm = androidx.biometric.BiometricManager.from(this@MainActivity)
+                                        val authenticators = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                                            androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG or androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                                        } else {
+                                            androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK or androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                                        }
+                                        val status = bm.canAuthenticate(authenticators)
+                                        if (status == androidx.biometric.BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ||
+                                            status == androidx.biometric.BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE) {
+                                            settingsViewModel.setBiometricEnabled(false)
+                                            isUnlocked = true
+                                        } else {
+                                            authError = msg
+                                        }
+                                    }
                                 )
                             }) {
-                                Text("Unlock")
+                                Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("unlock_btn", currentLang))
                             }
                         }
                     }
@@ -425,11 +468,27 @@ class MainActivity : FragmentActivity() {
                     LaunchedEffect(Unit) {
                         biometricHelper.authenticate(
                             onSuccess = { isUnlocked = true },
-                            onError = { authError = it }
+                            onError = { msg ->
+                                val bm = androidx.biometric.BiometricManager.from(this@MainActivity)
+                                val authenticators = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                                    androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG or androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                                } else {
+                                    androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK or androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                                }
+                                val status = bm.canAuthenticate(authenticators)
+                                if (status == androidx.biometric.BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ||
+                                    status == androidx.biometric.BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE) {
+                                    settingsViewModel.setBiometricEnabled(false)
+                                    isUnlocked = true
+                                } else {
+                                    authError = msg
+                                }
+                            }
                         )
                     }
                 }
             }
+            } // end CompositionLocalProvider(LocalLayoutDirection)
         }
     } catch (t: Throwable) {
             android.util.Log.e("MainActivity", "Compose setContent failed to render", t)

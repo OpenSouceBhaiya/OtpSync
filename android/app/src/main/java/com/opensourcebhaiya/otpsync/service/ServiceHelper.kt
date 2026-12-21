@@ -1,7 +1,6 @@
 package com.opensourcebhaiya.otpsync.service
 
 import android.content.Context
-import android.content.Intent
 import android.os.Build
 
 object ServiceHelper {
@@ -15,9 +14,5 @@ object ServiceHelper {
                 android.util.Log.w("ServiceHelper", "requestRebind failed: ${e.message}")
             }
         }
-    }
-
-    fun stopForegroundService(context: Context) {
-        // No-op.
     }
 }

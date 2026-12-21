@@ -59,8 +59,13 @@ class TransparentClipboardActivity : Activity() {
         val root = FrameLayout(this).apply {
             setOnClickListener { safeFinish() }
         }
+        val lang = com.opensourcebhaiya.otpsync.data.SettingsManager(this).getAppLanguage()
         val pill = TextView(this).apply {
-            text = if (isDuplicate) "✓  Same OTP Re-copied" else "✓  OTP Copied to Clipboard"
+            text = if (isDuplicate) {
+                com.opensourcebhaiya.otpsync.data.AppStrings.get("same_otp_recopied_banner", lang)
+            } else {
+                com.opensourcebhaiya.otpsync.data.AppStrings.get("otp_copied_banner", lang)
+            }
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
@@ -122,7 +127,12 @@ class TransparentClipboardActivity : Activity() {
         hasCopied = true
 
         try {
-            val toastMsg = if (isDuplicate) "Same OTP: $code" else "OTP Copied: $code"
+            val lang = com.opensourcebhaiya.otpsync.data.SettingsManager(this).getAppLanguage()
+            val toastMsg = if (isDuplicate) {
+                "${com.opensourcebhaiya.otpsync.data.AppStrings.get("same_otp_recopied_banner", lang)}: $code"
+            } else {
+                String.format(com.opensourcebhaiya.otpsync.data.AppStrings.get("otp_copied_toast", lang), code)
+            }
             ToastManager.copyToClipboard(
                 context = this,
                 label = "OTP",

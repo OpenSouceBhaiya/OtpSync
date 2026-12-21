@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -56,6 +57,7 @@ fun QRScannerScreen(
     onQrCodeScanned: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val currentLang = remember { com.opensourcebhaiya.otpsync.data.SettingsManager(context).getAppLanguage() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var hasCameraPermission by remember {
@@ -82,14 +84,14 @@ fun QRScannerScreen(
     if (!hasCameraPermission) {
         Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0D0B12)), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                Text("Camera permission is required to scan QR codes.", color = Color.White)
+                Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("camera_perm_required", currentLang), color = Color.White)
                 Spacer(modifier = Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(onClick = onNavigateBack) {
-                        Text("Back", color = Color.White)
+                        Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("back_btn", currentLang), color = Color.White)
                     }
                     Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                        Text("Grant Permission")
+                        Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("grant_permission", currentLang))
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
@@ -103,7 +105,7 @@ fun QRScannerScreen(
                         )
                     } catch (_: Exception) {}
                 }) {
-                    Text("Open App Settings", color = Color(0xFFE2C4FF))
+                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("open_app_settings", currentLang), color = Color(0xFFE2C4FF))
                 }
             }
         }
@@ -285,7 +287,7 @@ fun QRScannerScreen(
             }
             Spacer(modifier = Modifier.width(16.dp))
             Text(
-                "Link PC",
+                com.opensourcebhaiya.otpsync.data.AppStrings.get("link_pc_title", currentLang),
                 color = Color.White,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
@@ -297,7 +299,7 @@ fun QRScannerScreen(
         
         // Footer Text
         Text(
-            "Point your phone at the PC screen to confirm login",
+            com.opensourcebhaiya.otpsync.data.AppStrings.get("scan_pc_screen_hint", currentLang),
             color = Color.White,
             fontSize = 16.sp,
             fontWeight = FontWeight.Medium,
@@ -308,17 +310,26 @@ fun QRScannerScreen(
                 .padding(horizontal = 24.dp, vertical = 12.dp)
         )
 
-        // Success Animation Overlay
+        // Success / Validation Overlay
         if (scannedValue != null) {
             val raw = scannedValue!!
-            val isMailSync = raw.contains("connect?uuid=") && raw.contains("&key=")
+            val isMailSyncPayload = raw.contains("connect?uuid=") && raw.contains("&key=")
+            val parsedSyncUri = if (isMailSyncPayload) try { android.net.Uri.parse(raw) } catch (_: Exception) { null } else null
+            val syncUuid = parsedSyncUri?.getQueryParameter("uuid")?.trim() ?: ""
+            val syncUid = parsedSyncUri?.getQueryParameter("uid")?.trim() ?: ""
+            val syncKey = parsedSyncUri?.getQueryParameter("key")?.trim() ?: ""
+            val syncKeyLen = try { android.util.Base64.decode(syncKey, android.util.Base64.DEFAULT).size } catch (_: Exception) { -1 }
+            val isValidSyncQr = isMailSyncPayload &&
+                Regex("^[a-zA-Z0-9_-]{10,64}$").matches(syncUuid) &&
+                Regex("^[a-zA-Z0-9_-]{10,64}$").matches(syncUid) &&
+                syncKeyLen in listOf(16, 24, 32)
             val parsedWebUri = try { android.net.Uri.parse(raw) } catch (_: Exception) { null }
-            val isWebUrl = !isMailSync && android.util.Patterns.WEB_URL.matcher(raw).matches() &&
+            val isWebUrl = !isMailSyncPayload && android.util.Patterns.WEB_URL.matcher(raw).matches() &&
                 (parsedWebUri?.scheme?.lowercase() in listOf("http", "https"))
             
             LaunchedEffect(raw) {
-                delay(1000)
-                if (isMailSync) {
+                delay(if (isMailSyncPayload && !isValidSyncQr) 650 else 1000)
+                if (isMailSyncPayload) {
                     onQrCodeScanned(raw)
                 } else if (isWebUrl) {
                     pendingWebUrl = raw
@@ -328,7 +339,7 @@ fun QRScannerScreen(
                         label = "QR Code",
                         value = raw,
                         isSensitive = false,
-                        legacyToastMessage = "Text copied to clipboard"
+                        legacyToastMessage = com.opensourcebhaiya.otpsync.data.AppStrings.get("text_copied_toast", currentLang)
                     )
                     safeNavigateBack()
                 }
@@ -340,7 +351,7 @@ fun QRScannerScreen(
                         pendingWebUrl = null
                         safeNavigateBack()
                     },
-                    title = { Text("Open External Link?") },
+                    title = { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("open_external_link", currentLang)) },
                     text = { Text(pendingWebUrl ?: "") },
                     confirmButton = {
                         Button(onClick = {
@@ -349,16 +360,16 @@ fun QRScannerScreen(
                             try {
                                 context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(urlToOpen)))
                             } catch (_: Exception) {
-                                com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Unable to open URL", android.widget.Toast.LENGTH_SHORT)
+                                com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, com.opensourcebhaiya.otpsync.data.AppStrings.get("unable_open_browser", currentLang), android.widget.Toast.LENGTH_SHORT)
                             }
                             safeNavigateBack()
-                        }) { Text("Open") }
+                        }) { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("open_btn", currentLang)) }
                     },
                     dismissButton = {
                         TextButton(onClick = {
                             pendingWebUrl = null
                             safeNavigateBack()
-                        }) { Text("Cancel") }
+                        }) { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("cancel_btn", currentLang)) }
                     }
                 )
             }
@@ -380,20 +391,31 @@ fun QRScannerScreen(
                         label = "lock_scale"
                     )
                     
-                    val icon = if (isMailSync) Icons.Default.CheckCircle else if (isWebUrl) Icons.Default.Public else Icons.Default.Description
-                    val textStr = if (isMailSync) "Connection Successful" else if (isWebUrl) "Scanned Web Link" else "Text Copied"
+                    val badgeColor = if (isMailSyncPayload && !isValidSyncQr) Color(0xFFFF4A4A) else Color(0xFF00FFA3)
+                    val icon = when {
+                        isValidSyncQr -> Icons.Default.CheckCircle
+                        isMailSyncPayload -> Icons.Default.Warning
+                        isWebUrl -> Icons.Default.Public
+                        else -> Icons.Default.Description
+                    }
+                    val textStr = when {
+                        isValidSyncQr -> com.opensourcebhaiya.otpsync.data.AppStrings.get("conn_successful", currentLang)
+                        isMailSyncPayload -> com.opensourcebhaiya.otpsync.data.AppStrings.get("invalid_qr_code", currentLang)
+                        isWebUrl -> com.opensourcebhaiya.otpsync.data.AppStrings.get("scanned_web_link", currentLang)
+                        else -> com.opensourcebhaiya.otpsync.data.AppStrings.get("text_copied_title", currentLang)
+                    }
                     
                     Box(
                         modifier = Modifier
                             .scale(scale)
                             .size(100.dp)
-                            .background(Color(0xFF00FFA3), CircleShape)
+                            .background(badgeColor, CircleShape)
                             .padding(24.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             icon,
-                            contentDescription = "Success",
+                            contentDescription = "Status",
                             tint = Color.White,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -401,7 +423,7 @@ fun QRScannerScreen(
                     Spacer(modifier = Modifier.height(24.dp))
                     Text(
                         textStr,
-                        color = Color(0xFF00FFA3),
+                        color = badgeColor,
                         fontSize = 24.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.alpha(if (showAnimation) 1f else 0f)
