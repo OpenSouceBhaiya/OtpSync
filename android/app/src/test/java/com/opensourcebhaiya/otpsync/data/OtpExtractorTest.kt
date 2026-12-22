@@ -783,6 +783,10 @@ class OtpExtractorTest {
         val resKorean = OtpExtractor.extractOtp(null, koreanSec, null, now)
         assertEquals("482910", resKorean?.code)
         assertEquals(now + 45 * 1000L, resKorean?.expiresAt)
+
+        val yearLikeOtp = "Your verification code for login is 2026. Valid for 5 minutes."
+        val resYearLike = OtpExtractor.extractOtp(null, yearLikeOtp, null, now)
+        assertEquals("2026", resYearLike?.code)
     }
 }
 

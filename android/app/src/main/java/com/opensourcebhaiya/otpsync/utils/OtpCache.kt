@@ -17,9 +17,31 @@ enum class OtpArrivalStatus {
 
 object OtpCache {
     private val recentOtps = mutableListOf<CachedOtpRecord>()
+    private val handledSmsContents = ArrayDeque<Pair<Int, Long>>()
     private const val MAX_RETENTION_MS = 600_000L // 10-minute maximum retention window. After 10 mins, resets to fresh normal OTP
-    private const val SAME_CHANNEL_DEBOUNCE_MS = 5_000L // 5s debounce window for duplicate notification bursts
+    private const val SAME_CHANNEL_DEBOUNCE_MS = 5_000L // 5s debounce window for duplicate SMS broadcast intents
+    private const val SAME_NOTIFICATION_DEBOUNCE_MS = 25_000L // 25s debounce window prevents notification edits/read-flags from spurious re-triggers
     private const val SIMULTANEOUS_BURST_WINDOW_MS = 20_000L // 20s window for simultaneous multi-channel arrivals; later arrival = genuine resend
+    private const val SMS_CONTENT_DEDUP_MS = 90_000L
+
+    @Synchronized
+    fun markSmsContentHandled(sender: String, body: String, currentTimeMs: Long = System.currentTimeMillis()) {
+        val norm = "${sender.trim().lowercase()}|${body.trim()}".hashCode()
+        while (handledSmsContents.isNotEmpty() && currentTimeMs - handledSmsContents.first().second > SMS_CONTENT_DEDUP_MS) {
+            handledSmsContents.removeFirst()
+        }
+        handledSmsContents.addLast(norm to currentTimeMs)
+        if (handledSmsContents.size > 32) handledSmsContents.removeFirst()
+    }
+
+    @Synchronized
+    fun wasSmsContentHandled(sender: String, body: String, currentTimeMs: Long = System.currentTimeMillis()): Boolean {
+        val norm = "${sender.trim().lowercase()}|${body.trim()}".hashCode()
+        while (handledSmsContents.isNotEmpty() && currentTimeMs - handledSmsContents.first().second > SMS_CONTENT_DEDUP_MS) {
+            handledSmsContents.removeFirst()
+        }
+        return handledSmsContents.any { it.first == norm }
+    }
 
     fun resolveChannel(sourcePackage: String, accountName: String): String {
         val pkg = sourcePackage.lowercase()
@@ -97,7 +119,7 @@ object OtpCache {
 
         // 1. If this channel is already in the sources list for this OTP:
         if (channel in existing.sources) {
-            return if (elapsed < SAME_CHANNEL_DEBOUNCE_MS) {
+            return if (elapsed < SAME_NOTIFICATION_DEBOUNCE_MS) {
                 OtpArrivalStatus.SAME_SMS_DUPLICATE
             } else {
                 existing.lastTimestamp = now

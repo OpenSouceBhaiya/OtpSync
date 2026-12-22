@@ -341,8 +341,8 @@ class SettingsViewModel(
                 deviceListeners.remove(it.id)?.let { listener ->
                     firebaseManager.devicesRef.child(it.id).removeEventListener(listener)
                 }
-                firebaseManager.devicesRef.child(it.id).removeValue()
                 firebaseManager.otpsRef.child(it.id).removeValue()
+                firebaseManager.devicesRef.child(it.id).removeValue()
             }
             checkForegroundServiceStatePublic()
         }
@@ -418,6 +418,7 @@ class SettingsViewModel(
         cachedLastActiveMs[uuid] = FirebaseManager.getServerNow()
         cachedRemoteStatus[uuid] = "active"
         settingsManager.addLinkedDeviceKey(uuid, keyBase64, pcName, browser, dateLinked)
+        firebaseManager.syncLiveDeviceListeners(settingsManager.getAllLinkedDeviceKeys())
         refreshLinkedDevices()
 
         // Write dateLinked + pairing UIDs + lastSeen to Firebase using viewModelScope — lifecycle-safe
@@ -453,6 +454,7 @@ class SettingsViewModel(
         deviceListeners.remove(uuid)?.let { listener ->
             firebaseManager.devicesRef.child(uuid).removeEventListener(listener)
         }
+        firebaseManager.syncLiveDeviceListeners(settingsManager.getAllLinkedDeviceKeys())
         refreshLinkedDevices()
         checkForegroundServiceStatePublic()
 
@@ -654,6 +656,54 @@ class SettingsViewModel(
         settingsManager.clearConfig()
         _isConfigured.value = false
         _accounts.value = emptyList()
+    }
+
+    fun deleteAllUserData(onComplete: () -> Unit) {
+        val linkedUuids = settingsManager.getLinkedDeviceUuids().toList()
+        deviceListeners.forEach { (uuid, listener) ->
+            try { firebaseManager.devicesRef.child(uuid).removeEventListener(listener) } catch (_: Exception) {}
+        }
+        deviceListeners.clear()
+        cachedLastSeenMs.clear()
+        cachedLastActiveMs.clear()
+        lastAdvanceRealtimeMs.clear()
+        cachedRemoteStatus.clear()
+        failedLinkWrites.clear()
+        pendingLinkWrites.clear()
+
+        viewModelScope.launch(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                for (uuid in linkedUuids) {
+                    try {
+                        firebaseManager.terminateAndDeleteDevice(uuid)
+                    } catch (_: Exception) {}
+                }
+                try { repository.deleteAllOtps() } catch (_: Exception) {}
+                try { com.opensourcebhaiya.otpsync.utils.FileLogger.clearLog(context) } catch (_: Exception) {}
+                try { settingsManager.wipeAllData(context) } catch (_: Exception) {}
+                firebaseManager.syncLiveDeviceListeners(emptyMap())
+                try {
+                    val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
+                    if (user != null) {
+                        kotlinx.coroutines.withTimeoutOrNull(3000) {
+                            user.delete()
+                        }
+                    }
+                    com.google.firebase.auth.FirebaseAuth.getInstance().signOut()
+                } catch (_: Exception) {}
+            } finally {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    _linkedDevices.value = emptyList()
+                    _appLanguage.value = com.opensourcebhaiya.otpsync.data.AppLanguage.EN
+                    _isBiometricEnabled.value = false
+                    _isSyncEnabled.value = false
+                    _hasSeenOnboarding.value = false
+                    _isConfigured.value = false
+                    _accounts.value = emptyList()
+                    onComplete()
+                }
+            }
+        }
     }
 
     override fun onCleared() {

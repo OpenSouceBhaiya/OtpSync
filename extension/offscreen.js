@@ -23,6 +23,8 @@ function applySseMutation(baseObj, pathStr, data) {
     }
     const next = (baseObj && typeof baseObj === 'object') ? { ...baseObj } : {};
     const parts = cleanPath.split('/');
+    const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+    if (parts.some(p => UNSAFE_KEYS.has(p))) return next;
     if (parts.length === 1) {
         if (data === null) delete next[parts[0]];
         else next[parts[0]] = data;
@@ -198,39 +200,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (message.type === 'copy-data-to-clipboard') {
-        const textToCopy = message.data;
-        if (textToCopy && textToCopy.trim().length > 0 && message.playChime !== false) {
-            playIphoneTing();
-        }
-
-        // Modern approach first (supported in offscreen in MV3)
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(textToCopy)
-                .then(() => {
-                    sendResponse({ success: true });
-                })
-                .catch(() => {
-                    // Fallback to execCommand if modern fails
-                    const textEl = document.getElementById('copy-area');
-                    textEl.value = textToCopy;
-                    textEl.focus();
-                    textEl.select();
-                    textEl.setSelectionRange(0, 99999);
-                    document.execCommand('copy');
-                    sendResponse({ success: true });
-                });
-            return true; // async response
-        } else {
-            const textEl = document.getElementById('copy-area');
-            textEl.value = textToCopy;
-            textEl.focus();
-            textEl.select();
-            textEl.setSelectionRange(0, 99999);
-            document.execCommand('copy');
-
-            sendResponse({ success: true });
+        const textToCopy = typeof message.data === 'string' ? message.data : '';
+        if (!textToCopy || textToCopy.trim().length === 0) {
+            sendResponse({ success: false });
             return true;
         }
+        if (message.playChime !== false) {
+            playIphoneTing();
+        }
+        // Unfocused MV3 offscreen documents copy instantaneously via hidden textarea + execCommand without NotAllowedError retry latency
+        try {
+            const textEl = document.getElementById('copy-area');
+            if (textEl) {
+                textEl.value = textToCopy;
+                textEl.focus();
+                textEl.select();
+                textEl.setSelectionRange(0, textToCopy.length);
+                if (document.execCommand('copy')) {
+                    sendResponse({ success: true });
+                    return true;
+                }
+            }
+        } catch (_) {}
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(textToCopy)
+                .then(() => sendResponse({ success: true }))
+                .catch(() => sendResponse({ success: false }));
+            return true;
+        }
+        sendResponse({ success: false });
+        return true;
     }
 });
 
@@ -289,9 +288,9 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
 
     // Reuse existing healthy SSE connections for same UUID to avoid dropping events on SW wakeup
     const now = Date.now();
-    const otpHealthy = otpSse && otpSse.readyState === EventSource.OPEN &&
+    const otpHealthy = otpSse && (otpSse.readyState === EventSource.OPEN || otpSse.readyState === EventSource.CONNECTING) &&
         (lastOtpSseActivityMs === 0 || (now - lastOtpSseActivityMs) < 45000);
-    const deviceHealthy = deviceSse && deviceSse.readyState === EventSource.OPEN &&
+    const deviceHealthy = deviceSse && (deviceSse.readyState === EventSource.OPEN || deviceSse.readyState === EventSource.CONNECTING) &&
         (lastDeviceSseActivityMs === 0 || (now - lastDeviceSseActivityMs) < 45000);
     const alreadyHealthy = currentUuid === uuid && otpHealthy && deviceHealthy;
     if (alreadyHealthy && !forceReconnect) {
@@ -330,7 +329,11 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
         otpSse = new EventSource(OtpSyncAuth.buildAuthedUrl(otpBaseUrl, session.idToken));
         lastOtpSseActivityMs = Date.now();
         const touchOtpSse = () => { lastOtpSseActivityMs = Date.now(); };
-        otpSse.onopen = touchOtpSse;
+        let otpConsecErrors = 0;
+        otpSse.onopen = () => {
+            otpConsecErrors = 0;
+            touchOtpSse();
+        };
         otpSse.addEventListener('keep-alive', touchOtpSse);
         otpSse.addEventListener('put', (e) => {
             touchOtpSse();
@@ -345,7 +348,7 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
             touchOtpSse();
             try {
                 const parsed = JSON.parse(e.data);
-                if (parsed && parsed.data && (parsed.data.iv || parsed.data.data)) {
+                if (parsed && parsed.data && parsed.data.iv && parsed.data.data) {
                     notifyBg('sse_otp', { otpPayload: parsed.data });
                 }
             } catch (_) {}
@@ -357,10 +360,11 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
         });
         otpSse.onerror = () => {
             if (otpSse && otpSse.readyState === EventSource.CLOSED) {
+                otpConsecErrors++;
                 try { otpSse.close(); } catch(_) {}
                 otpSse = null;
                 if (!otpReconnectTimer) {
-                    otpReconnectTimer = setTimeout(() => setupOtp(false), 1500);
+                    otpReconnectTimer = setTimeout(() => setupOtp(otpConsecErrors >= 2), 1500);
                 }
             }
         };
@@ -386,7 +390,11 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
         deviceSse = new EventSource(OtpSyncAuth.buildAuthedUrl(deviceBaseUrl, session.idToken));
         lastDeviceSseActivityMs = Date.now();
         const touchDeviceSse = () => { lastDeviceSseActivityMs = Date.now(); };
-        deviceSse.onopen = touchDeviceSse;
+        let deviceConsecErrors = 0;
+        deviceSse.onopen = () => {
+            deviceConsecErrors = 0;
+            touchDeviceSse();
+        };
         deviceSse.addEventListener('keep-alive', touchDeviceSse);
 
         const handleDeviceSseEvent = (eventType, rawData, isInitialPut = false) => {
@@ -458,10 +466,11 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
         });
         deviceSse.onerror = () => {
             if (deviceSse && deviceSse.readyState === EventSource.CLOSED) {
+                deviceConsecErrors++;
                 try { deviceSse.close(); } catch(_) {}
                 deviceSse = null;
                 if (!deviceReconnectTimer) {
-                    deviceReconnectTimer = setTimeout(() => setupDevice(false), 1500);
+                    deviceReconnectTimer = setTimeout(() => setupDevice(deviceConsecErrors >= 2), 1500);
                 }
             }
         };

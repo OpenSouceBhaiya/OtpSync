@@ -63,7 +63,6 @@ fun DevicesScreen(
     var showBottomSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf<LinkedDevice?>(null) }
     val sheetState = rememberModalBottomSheetState()
-    var deletingDeviceIds by remember { mutableStateOf(setOf<String>()) }
     val context = androidx.compose.ui.platform.LocalContext.current
 
     var nowWallMs by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -115,6 +114,7 @@ fun DevicesScreen(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
                 title = { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("devices_title", currentLang), color = Color.White, fontWeight = FontWeight.Bold) },
@@ -204,25 +204,17 @@ fun DevicesScreen(
                 }
             } else {
                 items(devices, key = { it.id }) { device ->
-                    val isDeleting = deletingDeviceIds.contains(device.id)
-
-                    AnimatedVisibility(
-                        visible = !isDeleting,
-                        exit = fadeOut(animationSpec = tween(400)) + 
-                               scaleOut(targetScale = 0.8f, animationSpec = tween(400)) + 
-                               shrinkVertically(animationSpec = tween(400, delayMillis = 400))
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = device.status != "terminated") {
+                                selectedDevice = device
+                                showBottomSheet = true
+                            },
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xFF181520),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF00FFA3).copy(alpha = 0.3f))
                     ) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = device.status != "terminated") {
-                                    selectedDevice = device
-                                    showBottomSheet = true
-                                },
-                            shape = RoundedCornerShape(20.dp),
-                            color = Color(0xFF181520),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF00FFA3).copy(alpha = 0.3f))
-                        ) {
                             Row(
                                 modifier = Modifier.padding(20.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -301,19 +293,6 @@ fun DevicesScreen(
                                 }
                             }
                         }
-                    }
-
-                    if (isDeleting) {
-                        LaunchedEffect(device.id) {
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                                delay(450)
-                                viewModel.unlinkLinkedDevice(device.id)
-                            }
-                            deletingDeviceIds = deletingDeviceIds - device.id
-                            val termMsg = String.format(com.opensourcebhaiya.otpsync.data.AppStrings.get("session_terminated_fmt", currentLang), device.name)
-                            com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, termMsg, android.widget.Toast.LENGTH_SHORT)
-                        }
-                    }
                 }
             }
         }}

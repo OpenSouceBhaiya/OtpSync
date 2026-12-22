@@ -26,7 +26,7 @@ interface OtpDao {
     @Update
     suspend fun updateOtp(otp: OtpEntity)
 
-    @Query("UPDATE otps SET isUsed = 1 WHERE id = :id")
-    suspend fun markAsUsed(id: String)
+    @Query("DELETE FROM otps")
+    suspend fun deleteAll()
 }
 

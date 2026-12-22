@@ -168,8 +168,16 @@ fun QRScannerScreen(
                             it.setSurfaceProvider(previewView.surfaceProvider)
                         }
 
+                        val resolutionSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                            .setResolutionStrategy(
+                                androidx.camera.core.resolutionselector.ResolutionStrategy(
+                                    Size(1280, 720),
+                                    androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                                )
+                            )
+                            .build()
                         val imageAnalysis = ImageAnalysis.Builder()
-                            .setTargetResolution(Size(1280, 720))
+                            .setResolutionSelector(resolutionSelector)
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                             .build()
 
@@ -313,8 +321,13 @@ fun QRScannerScreen(
         // Success / Validation Overlay
         if (scannedValue != null) {
             val raw = scannedValue!!
-            val isMailSyncPayload = raw.contains("connect?uuid=") && raw.contains("&key=")
-            val parsedSyncUri = if (isMailSyncPayload) try { android.net.Uri.parse(raw) } catch (_: Exception) { null } else null
+            val parsedSyncUri = try { android.net.Uri.parse(raw) } catch (_: Exception) { null }
+            val qrHost = parsedSyncUri?.host?.lowercase() ?: ""
+            val qrPath = parsedSyncUri?.path ?: ""
+            val isMailSyncPayload = parsedSyncUri?.scheme?.lowercase() == "https" &&
+                (qrHost == "www.opensourcebhaiya.com" || qrHost == "opensourcebhaiya.com") &&
+                qrPath.contains("connect") &&
+                raw.contains("uuid=") && raw.contains("&key=")
             val syncUuid = parsedSyncUri?.getQueryParameter("uuid")?.trim() ?: ""
             val syncUid = parsedSyncUri?.getQueryParameter("uid")?.trim() ?: ""
             val syncKey = parsedSyncUri?.getQueryParameter("key")?.trim() ?: ""
@@ -329,7 +342,9 @@ fun QRScannerScreen(
             
             LaunchedEffect(raw) {
                 delay(if (isMailSyncPayload && !isValidSyncQr) 650 else 1000)
+                if (hasNavigatedBack) return@LaunchedEffect
                 if (isMailSyncPayload) {
+                    hasNavigatedBack = true
                     onQrCodeScanned(raw)
                 } else if (isWebUrl) {
                     pendingWebUrl = raw

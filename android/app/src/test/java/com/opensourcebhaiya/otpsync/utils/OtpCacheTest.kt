@@ -78,4 +78,22 @@ class OtpCacheTest {
         val second = OtpCache.checkNotificationArrival("556677", "Flipkart", "com.google.android.gm", "Gmail (test@gmail.com)", t0 + 60_000L)
         assertEquals(OtpArrivalStatus.RESENT_SAME_CODE, second)
     }
+
+    @Test
+    fun testTruecallerUpdateWithin25sSuppressedAndSmsContentDedup() {
+        val t0 = 1_700_000_000_000L
+        assertEquals(OtpArrivalStatus.NEW, OtpCache.recordSmsArrival("990011", "AxisBank", t0))
+        OtpCache.markSmsContentHandled("AxisBank", "Your OTP is 990011", t0)
+        assertTrue(OtpCache.wasSmsContentHandled("AxisBank", "Your OTP is 990011", t0 + 8_000L))
+
+        assertEquals(
+            OtpArrivalStatus.SIMULTANEOUS_BURST,
+            OtpCache.checkNotificationArrival("990011", "AxisBank", "com.truecaller", "Truecaller", t0 + 500L)
+        )
+        // Truecaller enriching notification 8s later must NOT trigger spurious RESENT_SAME_CODE
+        assertEquals(
+            OtpArrivalStatus.SAME_SMS_DUPLICATE,
+            OtpCache.checkNotificationArrival("990011", "AxisBank", "com.truecaller", "Truecaller", t0 + 8_500L)
+        )
+    }
 }

@@ -18,9 +18,16 @@ import java.util.concurrent.TimeUnit
 
 object FileLogger {
     private const val TAG = "OTP-Sync-Logger"
+    private const val LOG_DIR_NAME = "logs"
     private const val FILE_NAME = "otp_debug.log"
     private const val MAX_MEMORY_LINES = 400
     private const val MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024 // 2 MB
+
+    private fun resolveLogFile(context: Context): File {
+        val dir = File(context.cacheDir, LOG_DIR_NAME)
+        if (!dir.exists()) dir.mkdirs()
+        return File(dir, FILE_NAME)
+    }
 
     private val memoryLogs = ConcurrentLinkedDeque<String>()
     private val fileLock = Any()
@@ -41,6 +48,7 @@ object FileLogger {
 
     fun maskSender(sender: String): String {
         val trimmed = sender.trim()
+        if (trimmed.isEmpty()) return ""
         if (trimmed.contains("@")) {
             val atIdx = trimmed.indexOf('@')
             val local = trimmed.substring(0, atIdx)
@@ -50,8 +58,10 @@ object FileLogger {
         }
         return if (trimmed.count { it.isDigit() } >= 6) {
             "***" + trimmed.takeLast(3)
+        } else if (trimmed.length > 3) {
+            trimmed.take(2) + "***" + trimmed.takeLast(1)
         } else {
-            trimmed
+            "***"
         }
     }
 
@@ -59,7 +69,7 @@ object FileLogger {
         val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
         val logLine = "[$timestamp] $message"
         
-        if (logdAvailable) {
+        if (logdAvailable && com.opensourcebhaiya.otpsync.BuildConfig.SHOW_DIAGNOSTICS) {
             try {
                 Log.d(TAG, logLine)
             } catch (_: Throwable) {
@@ -92,7 +102,7 @@ object FileLogger {
         diskExecutor.execute {
             synchronized(fileLock) {
                 try {
-                    val logFile = File(appContext.cacheDir, FILE_NAME)
+                    val logFile = resolveLogFile(appContext)
                     if (logFile.exists() && logFile.length() > MAX_FILE_SIZE_BYTES) {
                         val lines = logFile.readLines()
                         val keepLines = lines.takeLast(lines.size / 2)
@@ -144,7 +154,7 @@ object FileLogger {
         flushDiskWrites()
         return synchronized(fileLock) {
             try {
-                val logFile = File(context.cacheDir, FILE_NAME)
+                val logFile = resolveLogFile(context)
                 if (logFile.exists() && logFile.length() > 0) {
                     logFile.readText()
                 } else {
@@ -163,7 +173,7 @@ object FileLogger {
     fun exportLog(context: Context) {
         flushDiskWrites()
         try {
-            val logFile = File(context.cacheDir, FILE_NAME)
+            val logFile = resolveLogFile(context)
             synchronized(fileLock) {
                 if (!logFile.exists() || logFile.length() == 0L) {
                     // If empty or doesn't exist, dump in-memory logs to file
@@ -191,9 +201,13 @@ object FileLogger {
         synchronized(fileLock) {
             try {
                 memoryLogs.clear()
-                val logFile = File(context.cacheDir, FILE_NAME)
+                val logFile = resolveLogFile(context)
                 if (logFile.exists()) {
                     logFile.delete()
+                }
+                val legacyFile = File(context.cacheDir, FILE_NAME)
+                if (legacyFile.exists()) {
+                    legacyFile.delete()
                 }
             } catch (e: Exception) {
                 // Ignore

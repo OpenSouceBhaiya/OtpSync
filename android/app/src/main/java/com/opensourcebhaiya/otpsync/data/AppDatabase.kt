@@ -58,17 +58,26 @@ abstract class AppDatabase : RoomDatabase() {
                     }
                 } catch (_: Exception) {
                     val fallbackPrefs = appContext.getSharedPreferences("db_secure_prefs_fallback", Context.MODE_PRIVATE)
-                    if (!fallbackPrefs.contains("db_passphrase")) {
+                    if (!fallbackPrefs.contains("db_passphrase") && !fallbackPrefs.contains("db_passphrase_enc")) {
                         appContext.deleteDatabase("otp_syncer_database")
                     }
                     fallbackPrefs
                 }
 
-                var dbPassphrase = prefs.getString("db_passphrase", null)
+                var dbPassphrase = if (prefs.contains("db_passphrase_enc")) {
+                    unwrapFallbackSecret(appContext, prefs.getString("db_passphrase_enc", null))
+                } else {
+                    prefs.getString("db_passphrase", null)
+                }
                 if (dbPassphrase == null) {
                     dbPassphrase = java.util.UUID.randomUUID().toString() + java.util.UUID.randomUUID().toString()
-                    // Commit synchronously before SQLCipher opens/creates the DB file so key is never lost on early exit
-                    prefs.edit().putString("db_passphrase", dbPassphrase).commit()
+                    val isFallback = !prefs.javaClass.name.contains("EncryptedSharedPreferences")
+                    if (isFallback) {
+                        val wrapped = wrapFallbackSecret(appContext, dbPassphrase)
+                        prefs.edit().putString("db_passphrase_enc", wrapped).remove("db_passphrase").commit()
+                    } else {
+                        prefs.edit().putString("db_passphrase", dbPassphrase).commit()
+                    }
                 }
 
                 val supportFactory = net.zetetic.database.sqlcipher.SupportOpenHelperFactory(dbPassphrase.toByteArray(Charsets.UTF_8))
@@ -85,6 +94,38 @@ abstract class AppDatabase : RoomDatabase() {
                 INSTANCE = instance
                 instance
             }
+        }
+
+        private fun deriveFallbackKey(context: Context): javax.crypto.spec.SecretKeySpec {
+            val androidId = try {
+                android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "otpsync_dev"
+            } catch (_: Exception) { "otpsync_dev" }
+            val material = "${context.packageName}:$androidId:${android.os.Build.FINGERPRINT}"
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(material.toByteArray(Charsets.UTF_8))
+            return javax.crypto.spec.SecretKeySpec(hash, "AES")
+        }
+
+        private fun wrapFallbackSecret(context: Context, secret: String): String {
+            return try {
+                val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
+                val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, deriveFallbackKey(context), javax.crypto.spec.GCMParameterSpec(128, iv))
+                val enc = cipher.doFinal(secret.toByteArray(Charsets.UTF_8))
+                android.util.Base64.encodeToString(iv, android.util.Base64.NO_WRAP) + ":" + android.util.Base64.encodeToString(enc, android.util.Base64.NO_WRAP)
+            } catch (_: Exception) { secret }
+        }
+
+        private fun unwrapFallbackSecret(context: Context, wrapped: String?): String? {
+            if (wrapped.isNullOrBlank()) return null
+            val parts = wrapped.split(":", limit = 2)
+            if (parts.size != 2) return null
+            return try {
+                val iv = android.util.Base64.decode(parts[0], android.util.Base64.NO_WRAP)
+                val enc = android.util.Base64.decode(parts[1], android.util.Base64.NO_WRAP)
+                val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(javax.crypto.Cipher.DECRYPT_MODE, deriveFallbackKey(context), javax.crypto.spec.GCMParameterSpec(128, iv))
+                String(cipher.doFinal(enc), Charsets.UTF_8)
+            } catch (_: Exception) { null }
         }
     }
 }

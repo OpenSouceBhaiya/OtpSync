@@ -29,6 +29,9 @@ class OtpNotificationListenerService : NotificationListenerService() {
     private val seenNotifMessagesByKey = object : LinkedHashMap<String, MutableSet<String>>(128, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableSet<String>>?): Boolean = size > 120
     }
+    private val extractedCodesByKey = object : LinkedHashMap<String, MutableMap<String, Long>>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableMap<String, Long>>?): Boolean = size > 120
+    }
     private val processedSmsIds = java.util.Collections.synchronizedSet(object : LinkedHashSet<Long>() {
         override fun add(element: Long): Boolean {
             if (size >= 64) {
@@ -64,13 +67,16 @@ class OtpNotificationListenerService : NotificationListenerService() {
                 override fun onDataChange(snapshot: com.google.firebase.database.DataSnapshot) {
                     try {
                         val connected = snapshot.safeBoolean()
+                        val fm = (applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
+                            ?: com.opensourcebhaiya.otpsync.data.FirebaseManager()
+                        fm.setRealtimeConnected(connected)
                         if (connected) {
-                            val uuids = settingsManager.getLinkedDevicesMetadata().map { it.id }
+                            val keys = settingsManager.getAllLinkedDeviceKeys()
+                            fm.syncLiveDeviceListeners(keys)
+                            val uuids = keys.keys.toList()
                             if (uuids.isNotEmpty()) {
                                 val enabled = settingsManager.isSyncEnabled()
                                 scope.launch {
-                                    val fm = (applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
-                                        ?: com.opensourcebhaiya.otpsync.data.FirebaseManager()
                                     fm.updateSyncState(uuids, enabled)
                                 }
                             }
@@ -104,7 +110,10 @@ class OtpNotificationListenerService : NotificationListenerService() {
             } catch (_: Exception) {}
             connectedListener = null
         }
-        synchronized(seenNotifLock) { seenNotifMessagesByKey.clear() }
+        synchronized(seenNotifLock) {
+            seenNotifMessagesByKey.clear()
+            extractedCodesByKey.clear()
+        }
         serviceJob.cancel()
         Log.d("OtpNotification", "Notification Listener Service Destroyed")
     }
@@ -114,6 +123,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
         val key = sbn?.key ?: return
         synchronized(seenNotifLock) {
             seenNotifMessagesByKey.remove(key)
+            extractedCodesByKey.remove(key)
         }
     }
 
@@ -175,10 +185,10 @@ class OtpNotificationListenerService : NotificationListenerService() {
             "com.android.packageinstaller", applicationContext.packageName)
         if (packageName in systemPackages) return
 
-        // Ignore ongoing background service / progress notifications (downloads, media players, persistent status bars)
+        // Ignore ongoing background service / progress notifications AND OS group-summary cards (real OTPs arrive on child items)
         val notification = sbn.notification ?: return
         val extras = notification.extras ?: return
-        val isOngoingOrProgress = (notification.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE)) != 0 ||
+        val isOngoingOrProgress = (notification.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_GROUP_SUMMARY)) != 0 ||
             notification.category == Notification.CATEGORY_PROGRESS
         if (isOngoingOrProgress) return
 
@@ -266,7 +276,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
                 }
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w("OtpNotification", "Error inspecting notification extras: ${e.message}")
         }
 
         val actions = sbn.notification.actions
@@ -455,6 +465,28 @@ class OtpNotificationListenerService : NotificationListenerService() {
                 }
 
                 if (extractedOtp != null) {
+                    // Guard against same-notification visual updates (e.g. Truecaller tag enrichment / relative timestamps) re-triggering the same OTP
+                    if (extractedVia != "messagingText") {
+                        val suppressedSameNotif = synchronized(seenNotifLock) {
+                            val codesMap = extractedCodesByKey.getOrPut(notifKey) { LinkedHashMap() }
+                            val prevTs = codesMap[extractedOtp.code]
+                            if (prevTs != null && (nowMs - prevTs) < 120_000L) {
+                                true
+                            } else {
+                                codesMap[extractedOtp.code] = nowMs
+                                false
+                            }
+                        }
+                        if (suppressedSameNotif) {
+                            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "Suppressed re-extraction of same OTP from updated notification $packageName")
+                            return@launch
+                        }
+                    } else {
+                        synchronized(seenNotifLock) {
+                            extractedCodesByKey.getOrPut(notifKey) { LinkedHashMap() }[extractedOtp.code] = nowMs
+                        }
+                    }
+
                     settingsManager.recordExtractionOutcome(true)
                     val safeResolvedSender = com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(resolvedSender)
                     val safeChannelLog = com.opensourcebhaiya.otpsync.utils.FileLogger.maskSender(finalAccountName)
@@ -559,6 +591,9 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     val date = if (dateIdx >= 0) c.getLong(dateIdx) else 0L
 
                     if (kotlin.math.abs(currentT - date) < windowMs) {
+                        if (com.opensourcebhaiya.otpsync.utils.OtpCache.wasSmsContentHandled(address, body, currentT)) {
+                            continue
+                        }
                         val fallbackOtp = OtpExtractor.extractOtp(this@OtpNotificationListenerService, address, body, null, date)
                         if (fallbackOtp != null) {
                             com.opensourcebhaiya.otpsync.utils.FileLogger.log(
@@ -686,13 +721,14 @@ class OtpNotificationListenerService : NotificationListenerService() {
                         }
                     }
 
-                    // Delay slightly so primary arrival SSE settles before pushing silent in-place channel merge to Chrome
+                    // Push burst channel merge immediately after brief 150ms yield so primary SSE settles cleanly
                     val keys = settingsManager.getAllLinkedDeviceKeys()
                     if (keys.isNotEmpty()) {
-                        kotlinx.coroutines.delay(450L)
+                        kotlinx.coroutines.delay(150L)
                         val fm = (applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
                             ?: com.opensourcebhaiya.otpsync.data.FirebaseManager()
                         val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(this@OtpNotificationListenerService)
+                        val singleChannel = com.opensourcebhaiya.otpsync.utils.OtpCache.resolveChannel(packageName, finalAccountName)
                         fm.broadcastOtp(
                             otpCode = otpCode,
                             sender = senderName,
@@ -700,7 +736,8 @@ class OtpNotificationListenerService : NotificationListenerService() {
                             expiresAt = validExpiry,
                             isPhoneInteractive = isInteractive,
                             messageBody = messageBody,
-                            burstChannels = channelText
+                            burstChannels = channelText,
+                            channelLabel = singleChannel
                         )
                     }
                 } catch (e: Exception) {
@@ -735,16 +772,8 @@ class OtpNotificationListenerService : NotificationListenerService() {
             )
         )
 
-        // 1. INSTANT Clipboard Copy (or tap-to-copy notification fallback if overlay is disabled on Android 10+)
-        if (settingsManager.isClipboardCopyEnabled()) {
-            com.opensourcebhaiya.otpsync.utils.ToastManager.deliverOtpToClipboard(
-                this@OtpNotificationListenerService,
-                otpCode,
-                isResentDuplicate,
-                senderName
-            )
-        }
-
+        // Start Firebase cloud broadcast IMMEDIATELY in parallel with clipboard delivery!
+        val cleanChannel = com.opensourcebhaiya.otpsync.utils.OtpCache.resolveChannel(packageName, finalAccountName)
         scope.launch(Dispatchers.IO) {
             val powerManager = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
             val wakeLock = try {
@@ -757,7 +786,6 @@ class OtpNotificationListenerService : NotificationListenerService() {
                 }
             } catch (_: Exception) { null }
             try {
-                // Fire Firebase cloud broadcast IMMEDIATELY in parallel on IO dispatcher before SQLCipher init so PC gets OTP in milliseconds!
                 val firebaseManager = (applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
                     ?: com.opensourcebhaiya.otpsync.data.FirebaseManager()
                 val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(this@OtpNotificationListenerService)
@@ -770,7 +798,18 @@ class OtpNotificationListenerService : NotificationListenerService() {
                         activeDeviceKeys = keys,
                         expiresAt = validExpiry,
                         isPhoneInteractive = isInteractive,
-                        messageBody = messageBody
+                        messageBody = messageBody,
+                        channelLabel = cleanChannel
+                    )
+                }
+
+                // Instant Clipboard Copy (or tap-to-copy notification) in parallel while Firebase push flies
+                if (settingsManager.isClipboardCopyEnabled()) {
+                    com.opensourcebhaiya.otpsync.utils.ToastManager.deliverOtpToClipboard(
+                        this@OtpNotificationListenerService,
+                        otpCode,
+                        isResentDuplicate,
+                        senderName
                     )
                 }
 
@@ -792,19 +831,14 @@ class OtpNotificationListenerService : NotificationListenerService() {
                         ))
                     } else {
                         val existingParts = existing.account.split(" + ").map { it.trim() }.toMutableList()
-                        val cleanSource = when {
-                            finalAccountName.contains("truecaller", ignoreCase = true) -> "Truecaller"
-                            finalAccountName.contains("whatsapp", ignoreCase = true) -> "WhatsApp"
-                            finalAccountName.contains("telegram", ignoreCase = true) -> "Telegram"
-                            finalAccountName.contains("gmail", ignoreCase = true) -> "Gmail"
-                            finalAccountName.contains("sms", ignoreCase = true) -> "SMS"
-                            else -> finalAccountName
-                        }
+                        val cleanSource = cleanChannel
                         if (cleanSource !in existingParts) {
                             existingParts.add(cleanSource)
                         }
+                        val betterExpiry = if (extractedOtp.expiresAt != null) validExpiry else existing.expiresAt
                         db.otpDao().updateOtp(existing.copy(
                             account = existingParts.distinct().joinToString(" + "),
+                            expiresAt = betterExpiry,
                             receivedAt = System.currentTimeMillis()
                         ))
                     }

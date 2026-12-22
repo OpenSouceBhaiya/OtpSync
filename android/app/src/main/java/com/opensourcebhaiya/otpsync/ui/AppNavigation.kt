@@ -53,7 +53,6 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector)
     object Home : Screen("home", "Home", Icons.Filled.Home)
     object Inbox : Screen("inbox", "Inbox", Icons.Filled.Email)
     object Settings : Screen("settings", "Settings", Icons.Filled.Settings)
-    object Accounts : Screen("accounts", "Accounts", Icons.Filled.Email)
 }
 
 @Composable
@@ -331,7 +330,13 @@ fun AppNavigation(
                 QRScannerScreen(
                     onNavigateBack = { navController.popBackStack() },
                     onQrCodeScanned = { qrContent ->
-                        val isMailSync = qrContent.contains("connect?uuid=") && qrContent.contains("&key=")
+                        val parsedQrUri = try { android.net.Uri.parse(qrContent) } catch (_: Exception) { null }
+                        val qrHost = parsedQrUri?.host?.lowercase() ?: ""
+                        val qrPath = parsedQrUri?.path ?: ""
+                        val isMailSync = parsedQrUri?.scheme?.lowercase() == "https" &&
+                            (qrHost == "www.opensourcebhaiya.com" || qrHost == "opensourcebhaiya.com") &&
+                            qrPath.contains("connect") &&
+                            qrContent.contains("uuid=") && qrContent.contains("&key=")
                         if (isMailSync) {
                             try {
                                 val uri = android.net.Uri.parse(qrContent)
@@ -455,14 +460,6 @@ fun SplashScreen(
     val randomQuote = remember { quotes.random() }
     
     val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition()
-    val blinkScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.3f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween(500, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
-        )
-    )
     val blinkAlpha by infiniteTransition.animateFloat(
         initialValue = 0.5f,
         targetValue = 1f,

@@ -51,6 +51,7 @@ fun OtpInboxScreen(viewModel: OtpHistoryViewModel, settingsViewModel: SettingsVi
     )
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 TopAppBar(

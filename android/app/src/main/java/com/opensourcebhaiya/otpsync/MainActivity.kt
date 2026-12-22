@@ -140,6 +140,29 @@ class MainActivity : FragmentActivity() {
                     mutableStateOf(!settingsManager.isBiometricLockEnabled())
                 }
                 var authError by remember { mutableStateOf<String?>(null) }
+                val mainLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                var lastBackgroundedAtMs by remember { mutableStateOf(0L) }
+                DisposableEffect(mainLifecycleOwner) {
+                    val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        when (event) {
+                            androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                                lastBackgroundedAtMs = System.currentTimeMillis()
+                            }
+                            androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                                if (settingsManager.isConfigured() &&
+                                    settingsManager.isBiometricLockEnabled() &&
+                                    lastBackgroundedAtMs > 0L &&
+                                    (System.currentTimeMillis() - lastBackgroundedAtMs) >= 15_000L
+                                ) {
+                                    isUnlocked = false
+                                }
+                            }
+                            else -> {}
+                        }
+                    }
+                    mainLifecycleOwner.lifecycle.addObserver(obs)
+                    onDispose { mainLifecycleOwner.lifecycle.removeObserver(obs) }
+                }
                 val intentState by currentIntent.collectAsState()
 
                 var showCrashDialog by androidx.compose.runtime.saveable.rememberSaveable {
@@ -280,7 +303,8 @@ class MainActivity : FragmentActivity() {
                             val callback = object : android.net.ConnectivityManager.NetworkCallback() {
                                 override fun onAvailable(network: android.net.Network) {
                                     val caps = connectivityManager?.getNetworkCapabilities(network)
-                                    trySend(caps.hasValidatedInternet())
+                                    // Do not immediately flash offline on handoff before Android completes capability validation
+                                    if (caps.hasValidatedInternet()) trySend(true)
                                 }
                                 override fun onLost(network: android.net.Network) {
                                     val activeCaps = connectivityManager?.getNetworkCapabilities(connectivityManager.activeNetwork)
@@ -335,6 +359,7 @@ class MainActivity : FragmentActivity() {
                         var dismissedOffline by remember { mutableStateOf(false) }
                         LaunchedEffect(isOnline) {
                             if (!isOnline) {
+                                kotlinx.coroutines.delay(350)
                                 if (!dismissedOffline) showOverlay = true
                             } else {
                                 dismissedOffline = false
@@ -425,7 +450,7 @@ class MainActivity : FragmentActivity() {
                     }
                 } else {
                     // Lock Screen
-                    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Surface(modifier = Modifier.fillMaxSize().systemBarsPadding(), color = MaterialTheme.colorScheme.background) {
                         Column(
                             modifier = Modifier.fillMaxSize(),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -540,7 +565,7 @@ class MainActivity : FragmentActivity() {
                     com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(
                         context = this,
                         label = "Crash Log",
-                        value = crashLog,
+                        value = boundedCrash,
                         isSensitive = false,
                         legacyToastMessage = "Crash log copied to clipboard!"
                     )

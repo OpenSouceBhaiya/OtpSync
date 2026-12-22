@@ -177,7 +177,8 @@ function renderOtpHistory(force = false) {
                 const btn = div.querySelector('.otp-copy-btn');
                 const checkSvg = `<svg class="otp-copy-icon check" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#00FFA3" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
                 btn.innerHTML = checkSvg;
-                setTimeout(() => { btn.innerHTML = clipboardSvg; }, 2000);
+                if (div._copyTimer) clearTimeout(div._copyTimer);
+                div._copyTimer = setTimeout(() => { btn.innerHTML = clipboardSvg; div._copyTimer = null; }, 2000);
             });
             container.appendChild(div);
 
@@ -199,15 +200,6 @@ function renderOtpHistory(force = false) {
             otpHistoryTimerIntervals.push(intervalId);
         });
     });
-}
-
-// ─── Connectivity Event Logger ────────────────────────────────────────────────
-function logDebug() {
-    // Debug logging disabled in production
-}
-
-function updateGlobalErrors() {
-    // Debug log UI disabled
 }
 
 // ─── Device Name Detection ────────────────────────────────────────────────────
@@ -309,8 +301,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (typeof renderGreeting === 'function') {
                         renderGreeting();
                     }
-                    chrome.storage.local.get(['uuid'], (res) => {
-                        if (res && res.uuid) {
+                    chrome.storage.local.get(['uuid', 'linked', 'terminated'], (res) => {
+                        if (res && res.linked && !res.terminated && res.uuid) {
                             OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${res.uuid}.json`, {
                                 method: 'PATCH',
                                 headers: { 'Content-Type': 'application/json' },
@@ -391,15 +383,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             applyStatusData(message.statusData, true);
         } else if (message.action === "otp_received") {
             renderOtpHistory(true);
-        } else if (message.action === "global_error_updated") {
-            updateGlobalErrors();
         }
     });
 
     const reloginBtn = document.getElementById('relogin-btn');
     const unlinkBtns = [
         document.getElementById('unlink-btn'),
-        document.getElementById('unlink-btn-no-account'),
         document.getElementById('unlink-btn-paused')
     ];
 
@@ -517,6 +506,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             window.consecutiveFetchFailures = 0;
             if (wasOffline && navigator.onLine) {
                 window.isFetchOffline = false;
+                lastAppliedStatusSig = null;
                 chrome.storage.local.set({ internetOffline: false }).catch(() => {});
                 if (typeof window.updateNetworkStatus === 'function') window.updateNetworkStatus();
                 chrome.runtime.sendMessage({ action: "online_check" }).catch(() => {});
@@ -792,7 +782,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }, 1000);
 
-        pollForLink(uuid, aesKey);
+        if (updateTimerUI() > 0) {
+            pollForLink(uuid, aesKey);
+        }
     }
 
     let pollInterval;
@@ -864,7 +856,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // ── PC offline (browser fired 'offline' event or consecutive fetch failures): ALWAYS block screen first ──
             if (window.isFetchOffline) {
                 if (overlayHideTimer) { clearTimeout(overlayHideTimer); overlayHideTimer = null; }
-                logDebug('Connection Lost overlay shown → browser confirmed PC offline');
+                lastAppliedStatusSig = null;
                 if (fsOverlay) {
                     fsOverlay.style.opacity = '1';
                     fsOverlay.style.visibility = 'visible';

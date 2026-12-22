@@ -544,14 +544,17 @@ object OtpExtractor {
 
         // If it's a current or recent year (2015..2035) and NOT preceded by an explicit OTP assignment phrase:
         if (yearVal in 2015..2035) {
-            val prefix35 = text.substring(maxOf(0, startPos - 35), startPos).lowercase()
-            val hasExplicitAssignment = prefix35.contains("otp is") || prefix35.contains("otp:") ||
-                                       prefix35.contains("code is") || prefix35.contains("code:") ||
-                                       prefix35.contains("passcode is") || prefix35.contains("passcode:") ||
-                                       prefix35.contains("pin is") || prefix35.contains("pin:") ||
-                                       prefix35.contains("código es") || prefix35.contains("código:") ||
-                                       prefix35.contains("code est") ||
-                                       prefix35.contains("otp") || prefix35.contains("passcode")
+            val prefix60 = text.substring(maxOf(0, startPos - 60), startPos).lowercase()
+            val hasExplicitAssignment = prefix60.contains("otp is") || prefix60.contains("otp:") ||
+                                       prefix60.contains("code is") || prefix60.contains("code:") ||
+                                       prefix60.contains("passcode is") || prefix60.contains("passcode:") ||
+                                       prefix60.contains("verification code") || prefix60.contains("security code") ||
+                                       prefix60.contains("login code") || prefix60.contains("código") ||
+                                       prefix60.contains("pin is") || prefix60.contains("pin:") ||
+                                       prefix60.contains("código es") || prefix60.contains("código:") ||
+                                       prefix60.contains("code est") ||
+                                       prefix60.contains("otp") || prefix60.contains("passcode") ||
+                                       prefix60.contains("код") || prefix60.contains("कोड")
             if (!hasExplicitAssignment) return true
         }
 

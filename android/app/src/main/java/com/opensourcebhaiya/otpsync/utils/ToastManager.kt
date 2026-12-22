@@ -135,7 +135,7 @@ object ToastManager {
                 com.opensourcebhaiya.otpsync.data.AppStrings.get("copy_notif_default_title", lang)
             }
             val notif = NotificationCompat.Builder(appContext, channelId)
-                .setSmallIcon(com.opensourcebhaiya.otpsync.R.drawable.ic_launcher_foreground)
+                .setSmallIcon(com.opensourcebhaiya.otpsync.R.drawable.ic_notification_otp)
                 .setContentTitle(safeTitle)
                 .setContentText(com.opensourcebhaiya.otpsync.data.AppStrings.get("copy_notif_body", lang))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)

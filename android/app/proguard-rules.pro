@@ -19,13 +19,9 @@
 -dontwarn net.zetetic.**
 -keep class androidx.sqlite.** { *; }
 
-# ── Google Gson ──
+# ── Reflection / Serialization Annotations ──
 -keepattributes Signature
 -keepattributes *Annotation*
--keep class com.google.gson.** { *; }
--keep class * implements com.google.gson.TypeAdapterFactory
--keep class * implements com.google.gson.JsonSerializer
--keep class * implements com.google.gson.JsonDeserializer
 
 # ── Firebase Realtime Database ──
 -keepattributes *Annotation*
@@ -55,16 +51,11 @@
 -keep class com.google.mlkit.** { *; }
 -dontwarn com.google.mlkit.**
 
-# ── OkHttp & Retrofit ──
+# ── OkHttp ──
 -dontwarn okhttp3.**
 -dontwarn okio.**
--dontwarn retrofit2.**
 -keep class okhttp3.** { *; }
 -keep interface okhttp3.** { *; }
--keep class retrofit2.** { *; }
--keepclasseswithmembers class * {
-    @retrofit2.http.* <methods>;
-}
 
 # ── Android Compose ──
 -keep class androidx.compose.material.icons.** { *; }

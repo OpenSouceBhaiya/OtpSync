@@ -172,6 +172,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ Copied to Clipboard!",
     "ext_toast_from": "from",
     "ext_toast_recopied": "Re-copied to Clipboard",
+    "ext_toast_recopied_from_fmt": "Re-copied from %s",
     "ext_notif_same_otp_fmt": "✓ Same OTP: %s (Re-sent)",
     "ext_notif_copied_suffix": "Copied to Clipboard",
     "ext_made_by_prefix": "Made with ❤️ by",
@@ -348,6 +349,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ क्लिपबोर्ड पर कॉपी हो गया!",
     "ext_toast_from": "स्रोत:",
     "ext_toast_recopied": "क्लिपबोर्ड पर पुनः कॉपी हुआ",
+    "ext_toast_recopied_from_fmt": "%s से पुनः कॉपी हुआ",
     "ext_notif_same_otp_fmt": "✓ वही OTP: %s (पुनः भेजा गया)",
     "ext_notif_copied_suffix": "क्लिपबोर्ड पर कॉपी हो गया",
     "ext_made_by_prefix": "❤️ से बनाया गया —",
@@ -524,6 +526,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ ¡Copiado al portapapeles!",
     "ext_toast_from": "de",
     "ext_toast_recopied": "Copiado de nuevo",
+    "ext_toast_recopied_from_fmt": "Copiado de nuevo desde %s",
     "ext_notif_same_otp_fmt": "✓ Mismo OTP: %s (Reenviado)",
     "ext_notif_copied_suffix": "Copiado al portapapeles",
     "ext_made_by_prefix": "Hecho con ❤️ por",
@@ -700,6 +703,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ Copié dans le presse-papiers !",
     "ext_toast_from": "de",
     "ext_toast_recopied": "Recopié dans le presse-papiers",
+    "ext_toast_recopied_from_fmt": "Recopié depuis %s",
     "ext_notif_same_otp_fmt": "✓ Même OTP : %s (Renvoyé)",
     "ext_notif_copied_suffix": "Copié dans le presse-papiers",
     "ext_made_by_prefix": "Fait avec ❤️ par",
@@ -876,6 +880,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ In Zwischenablage kopiert!",
     "ext_toast_from": "von",
     "ext_toast_recopied": "Erneut kopiert",
+    "ext_toast_recopied_from_fmt": "Erneut kopiert von %s",
     "ext_notif_same_otp_fmt": "✓ Gleicher OTP: %s (Erneut)",
     "ext_notif_copied_suffix": "In Zwischenablage kopiert",
     "ext_made_by_prefix": "Mit ❤️ erstellt von",
@@ -1052,6 +1057,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ Copiado para a área de transferência!",
     "ext_toast_from": "de",
     "ext_toast_recopied": "Copiado novamente",
+    "ext_toast_recopied_from_fmt": "Copiado novamente de %s",
     "ext_notif_same_otp_fmt": "✓ Mesmo OTP: %s (Reenviado)",
     "ext_notif_copied_suffix": "Copiado para a área de transferência",
     "ext_made_by_prefix": "Feito com ❤️ por",
@@ -1228,6 +1234,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ Скопировано в буфер!",
     "ext_toast_from": "от",
     "ext_toast_recopied": "Скопировано повторно",
+    "ext_toast_recopied_from_fmt": "Повторно скопировано из %s",
     "ext_notif_same_otp_fmt": "✓ Тот же OTP: %s (Повторно)",
     "ext_notif_copied_suffix": "Скопировано в буфер",
     "ext_made_by_prefix": "Сделано с ❤️ от",
@@ -1404,6 +1411,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ クリップボードにコピーしました！",
     "ext_toast_from": "送信元:",
     "ext_toast_recopied": "再コピーしました",
+    "ext_toast_recopied_from_fmt": "%sから再コピーしました",
     "ext_notif_same_otp_fmt": "✓ 同じOTP: %s (再送)",
     "ext_notif_copied_suffix": "クリップボードにコピー済み",
     "ext_made_by_prefix": "❤️ を込めて開発:",
@@ -1580,6 +1588,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ 已复制到剪贴板！",
     "ext_toast_from": "来自",
     "ext_toast_recopied": "已重新复制",
+    "ext_toast_recopied_from_fmt": "已从%s重新复制",
     "ext_notif_same_otp_fmt": "✓ 相同验证码: %s (重发)",
     "ext_notif_copied_suffix": "已复制到剪贴板",
     "ext_made_by_prefix": "由 ❤️ 开发：",
@@ -1756,6 +1765,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ تم النسخ إلى الحافظة!",
     "ext_toast_from": "من",
     "ext_toast_recopied": "أُعيد النسخ",
+    "ext_toast_recopied_from_fmt": "تمت إعادة النسخ من %s",
     "ext_notif_same_otp_fmt": "✓ نفس الرمز: %s (مكرر)",
     "ext_notif_copied_suffix": "تم النسخ إلى الحافظة",
     "ext_made_by_prefix": "صُنع بـ ❤️ بواسطة",
@@ -1932,6 +1942,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ Copiato negli appunti!",
     "ext_toast_from": "da",
     "ext_toast_recopied": "Ricopiato negli appunti",
+    "ext_toast_recopied_from_fmt": "Ricopiato da %s",
     "ext_notif_same_otp_fmt": "✓ Stesso OTP: %s (Reinviato)",
     "ext_notif_copied_suffix": "Copiato negli appunti",
     "ext_made_by_prefix": "Creato con ❤️ da",
@@ -2108,6 +2119,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ Disalin ke Papan Klip!",
     "ext_toast_from": "dari",
     "ext_toast_recopied": "Disalin ulang",
+    "ext_toast_recopied_from_fmt": "Disalin ulang dari %s",
     "ext_notif_same_otp_fmt": "✓ OTP Sama: %s (Dikirim ulang)",
     "ext_notif_copied_suffix": "Disalin ke Papan Klip",
     "ext_made_by_prefix": "Dibuat dengan ❤️ oleh",
@@ -2284,6 +2296,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ Panoya Kopyalandı!",
     "ext_toast_from": "kimden:",
     "ext_toast_recopied": "Panoya Tekrar Kopyalandı",
+    "ext_toast_recopied_from_fmt": "%s üzerinden tekrar kopyalandı",
     "ext_notif_same_otp_fmt": "✓ Aynı OTP: %s (Tekrar)",
     "ext_notif_copied_suffix": "Panoya Kopyalandı",
     "ext_made_by_prefix": "❤️ ile geliştirildi:",
@@ -2460,6 +2473,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ 클립보드에 복사되었습니다!",
     "ext_toast_from": "발신:",
     "ext_toast_recopied": "다시 복사됨",
+    "ext_toast_recopied_from_fmt": "%s에서 다시 복사됨",
     "ext_notif_same_otp_fmt": "✓ 동일 OTP: %s (재전송)",
     "ext_notif_copied_suffix": "클립보드에 복사됨",
     "ext_made_by_prefix": "❤️로 제작:",
@@ -2636,6 +2650,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ ক্লিপবোর্ডে কপি হয়েছে!",
     "ext_toast_from": "থেকে:",
     "ext_toast_recopied": "আবার কপি হয়েছে",
+    "ext_toast_recopied_from_fmt": "%s থেকে পুনরায় কপি হয়েছে",
     "ext_notif_same_otp_fmt": "✓ একই OTP: %s (পুনরায়)",
     "ext_notif_copied_suffix": "ক্লিপবোর্ডে কপি হয়েছে",
     "ext_made_by_prefix": "❤️ দিয়ে তৈরি:",
@@ -2812,6 +2827,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ क्लिपबोर्डवर कॉपी झाले!",
     "ext_toast_from": "स्रोत:",
     "ext_toast_recopied": "पुन्हा कॉपी झाले",
+    "ext_toast_recopied_from_fmt": "%s मधून पुन्हा कॉपी केले",
     "ext_notif_same_otp_fmt": "✓ तोच OTP: %s (पुन्हा)",
     "ext_notif_copied_suffix": "क्लिपबोर्डवर कॉपी झाले",
     "ext_made_by_prefix": "❤️ ने बनवले —",
@@ -2988,6 +3004,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ క్లిప్‌బోర్డ్‌లోకి కాపీ అయింది!",
     "ext_toast_from": "నుండి:",
     "ext_toast_recopied": "మళ్ళీ కాపీ అయింది",
+    "ext_toast_recopied_from_fmt": "%s నుండి మళ్లీ కాపీ చేయబడింది",
     "ext_notif_same_otp_fmt": "✓ అదే OTP: %s (మళ్ళీ)",
     "ext_notif_copied_suffix": "క్లిప్‌బోర్డ్‌లోకి కాపీ అయింది",
     "ext_made_by_prefix": "❤️ తో రూపొందించినది:",
@@ -3164,6 +3181,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ கிளிப்போர்டுக்கு நகலெடுக்கப்பட்டது!",
     "ext_toast_from": "அனுப்புநர்:",
     "ext_toast_recopied": "மீண்டும் நகலெடுக்கப்பட்டது",
+    "ext_toast_recopied_from_fmt": "%s இலிருந்து மீண்டும் நகலெடுக்கப்பட்டது",
     "ext_notif_same_otp_fmt": "✓ அதே OTP: %s (மீண்டும்)",
     "ext_notif_copied_suffix": "கிளிப்போர்டுக்கு நகலெடுக்கப்பட்டது",
     "ext_made_by_prefix": "❤️ உடன் உருவாக்கியவர்:",
@@ -3340,6 +3358,7 @@ const I18N_TRANSLATIONS = {
     "ext_toast_copied_bang": "✓ ક્લિપબોર્ડ પર કૉપિ થયો!",
     "ext_toast_from": "તરફથી:",
     "ext_toast_recopied": "ફરીથી કૉપિ થયો",
+    "ext_toast_recopied_from_fmt": "%s માંથી ફરીથી કૉપિ થયું",
     "ext_notif_same_otp_fmt": "✓ આ જ OTP: %s (ફરીથી)",
     "ext_notif_copied_suffix": "ક્લિપબોર્ડ પર કૉપિ થયો",
     "ext_made_by_prefix": "❤️ થી બનાવેલ:",
@@ -3392,6 +3411,19 @@ function setAppLanguage(langCode) {
 }
 
 function applyTranslationsToDom() {
+  try {
+    const lbl = document.getElementById('lang-current-label');
+    if (lbl) {
+      const m = AVAILABLE_LANGUAGES.find(l => l.code === currentLang);
+      if (m) lbl.textContent = m.name || m.code;
+    }
+    const menu = document.getElementById('lang-menu');
+    if (menu) {
+      menu.querySelectorAll('.lang-option').forEach(opt => {
+        opt.classList.toggle('selected', opt.dataset.langCode === currentLang);
+      });
+    }
+  } catch (_) {}
   if (typeof document === 'undefined') return;
   try { document.documentElement.dir = (currentLang === 'ar') ? 'rtl' : 'ltr'; document.documentElement.lang = currentLang; } catch (_) {}
   document.querySelectorAll('[data-i18n]').forEach(el => {

@@ -300,24 +300,13 @@ fun OnboardingScreen(
                             androidx.compose.runtime.mutableStateOf(androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName))
                         }
                         var triedOverlay by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                        var showOverlayDisclosure by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
                         
                         val overlayLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
                             contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
                             onResult = { _ ->
                                 canDrawOverlays = android.provider.Settings.canDrawOverlays(context)
                                 showError = false
-                            }
-                        )
-
-                        val batteryOptLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-                            contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
-                            onResult = { _ ->
-                                try {
-                                    val intent = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${context.packageName}"))
-                                    overlayLauncher.launch(intent)
-                                } catch (e: Exception) {
-                                    android.util.Log.e("Onboarding", "Failed to open overlay settings", e)
-                                }
                             }
                         )
                         val smsPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -417,6 +406,27 @@ fun OnboardingScreen(
                                 checked = canDrawOverlays,
                                 onCheckedChange = { isChecked ->
                                     if (isChecked) {
+                                        showOverlayDisclosure = true
+                                    } else {
+                                        try {
+                                            val intent = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${context.packageName}"))
+                                            context.startActivity(intent)
+                                        } catch (e: Exception) {
+                                            android.util.Log.e("Onboarding", "Failed to open overlay settings", e)
+                                        }
+                                    }
+                                }
+                            )
+                        }
+
+                        if (showOverlayDisclosure) {
+                            AlertDialog(
+                                onDismissRequest = { showOverlayDisclosure = false },
+                                title = { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("overlay_disclosure_title", currentLang), fontWeight = FontWeight.Bold, color = TextPrimary) },
+                                text = { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("overlay_disclosure_body", currentLang), color = TextSecondary, style = MaterialTheme.typography.bodySmall) },
+                                confirmButton = {
+                                    Button(onClick = {
+                                        showOverlayDisclosure = false
                                         triedOverlay = true
                                         try {
                                             val intent = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${context.packageName}"))
@@ -428,15 +438,19 @@ fun OnboardingScreen(
                                                 android.util.Log.e("Onboarding", "Failed to open overlay settings", e2)
                                             }
                                         }
-                                    } else {
-                                        try {
-                                            val intent = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${context.packageName}"))
-                                            context.startActivity(intent)
-                                        } catch (e: Exception) {
-                                            android.util.Log.e("Onboarding", "Failed to open overlay settings", e)
-                                        }
+                                    }) {
+                                        Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("overlay_grant_btn", currentLang))
                                     }
-                                }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = {
+                                        showOverlayDisclosure = false
+                                        triedOverlay = true
+                                    }) {
+                                        Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("overlay_use_notif_btn", currentLang), color = TextSecondary)
+                                    }
+                                },
+                                containerColor = MaterialTheme.colorScheme.surface
                             )
                         }
 

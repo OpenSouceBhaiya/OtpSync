@@ -27,4 +27,8 @@ class OtpRepository(
             otpDao.updateOtp(otp.copy(isUsed = true))
         }
     }
+
+    suspend fun deleteAllOtps() = withContext(Dispatchers.IO) {
+        otpDao.deleteAll()
+    }
 }

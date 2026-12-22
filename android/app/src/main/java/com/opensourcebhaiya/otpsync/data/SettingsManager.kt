@@ -421,6 +421,17 @@ class SettingsManager(context: Context) {
             sharedPreferences.edit().putString("user_phone_number", phone).apply()
         }
 
+        fun wipeAllData(appContext: Context) {
+            try {
+                sharedPreferences.edit().clear().commit()
+            } catch (_: Exception) {}
+            listOf("secure_otp_prefs", "secure_otp_prefs_fallback", "otp_prefs", "crash_logs").forEach { name ->
+                try {
+                    appContext.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
+                } catch (_: Exception) {}
+            }
+        }
+
     companion object {
         @Volatile
         private var cachedPrefs: android.content.SharedPreferences? = null

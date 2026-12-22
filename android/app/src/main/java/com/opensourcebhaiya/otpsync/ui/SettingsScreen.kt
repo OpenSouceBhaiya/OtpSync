@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -191,17 +192,71 @@ fun SettingsScreen(
         }
     )
 
-    val batteryOptLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
-        onResult = { _ ->
-            try {
-                val intent = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${context.packageName}"))
-                context.startActivity(intent)
-            } catch (e: Exception) {
-                android.util.Log.e("Settings", "Failed to open overlay settings", e)
-            }
-        }
-    )
+    var showOverlayDisclosure by remember { mutableStateOf(false) }
+    var showDeleteAllDialog by remember { mutableStateOf(false) }
+
+    if (showOverlayDisclosure) {
+        AlertDialog(
+            onDismissRequest = { showOverlayDisclosure = false },
+            title = { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("overlay_disclosure_title", currentLang), fontWeight = FontWeight.Bold, color = TextPrimary) },
+            text = { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("overlay_disclosure_body", currentLang), color = TextSecondary, style = MaterialTheme.typography.bodySmall) },
+            confirmButton = {
+                Button(onClick = {
+                    showOverlayDisclosure = false
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            android.net.Uri.parse("package:${context.packageName}")
+                        )
+                        context.startActivity(intent)
+                    } catch (e: Exception) {
+                        try {
+                            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                        } catch (_: Exception) {}
+                    }
+                }) {
+                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("overlay_grant_btn", currentLang))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOverlayDisclosure = false }) {
+                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("overlay_use_notif_btn", currentLang), color = TextSecondary)
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.surface
+        )
+    }
+
+    if (showDeleteAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllDialog = false },
+            title = { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("delete_all_data_title", currentLang), fontWeight = FontWeight.Bold, color = Color(0xFFFF5252)) },
+            text = { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("delete_all_data_confirm", currentLang), color = TextSecondary, style = MaterialTheme.typography.bodySmall) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAllDialog = false
+                        viewModel.deleteAllUserData {
+                            com.opensourcebhaiya.otpsync.utils.ToastManager.show(
+                                context,
+                                com.opensourcebhaiya.otpsync.data.AppStrings.get("data_deleted_toast", currentLang),
+                                android.widget.Toast.LENGTH_LONG
+                            )
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))
+                ) {
+                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("delete_confirm_btn", currentLang), color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAllDialog = false }) {
+                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("cancel_btn", currentLang), color = TextSecondary)
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.surface
+        )
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(DarkBackground), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -423,17 +478,12 @@ fun SettingsScreen(
                         .background(overlayBg)
                         .then(if (overlayBorder != null) Modifier.border(overlayBorder, RoundedCornerShape(8.dp)) else Modifier)
                         .clickable {
-                            try {
-                                val intent = Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    android.net.Uri.parse("package:${context.packageName}")
-                                )
-                                context.startActivity(intent)
-                            } catch (e: Exception) {
+                            if (canDrawOverlays) {
                                 try {
-                                    val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
-                                    context.startActivity(intent)
+                                    context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${context.packageName}")))
                                 } catch (_: Exception) {}
+                            } else {
+                                showOverlayDisclosure = true
                             }
                         }
                         .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -653,7 +703,7 @@ fun SettingsScreen(
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
-                    Divider(color = Color.White.copy(alpha = 0.07f), thickness = 1.dp)
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.07f), thickness = 1.dp)
                     Spacer(modifier = Modifier.height(6.dp))
 
                     // Row 2: App Lock
@@ -823,6 +873,14 @@ fun SettingsScreen(
                     onClick = onNavigateToDiagnostics
                 )
             }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            SettingsItem(
+                title = com.opensourcebhaiya.otpsync.data.AppStrings.get("delete_all_data_title", currentLang),
+                subtitle = com.opensourcebhaiya.otpsync.data.AppStrings.get("delete_all_data_sub", currentLang),
+                icon = Icons.Default.DeleteForever,
+                onClick = { showDeleteAllDialog = true }
+            )
 
             // App Info
             Column(

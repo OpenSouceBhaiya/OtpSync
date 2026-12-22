@@ -179,6 +179,30 @@ class SmsReceiver : BroadcastReceiver() {
                         )
                     )
 
+                    com.opensourcebhaiya.otpsync.utils.OtpCache.markSmsContentHandled(sender, fullText)
+
+                    // Start Firebase cloud push immediately at t=0ms in parallel with clipboard delivery
+                    val firebaseManager = (appContext.applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
+                        ?: FirebaseManager()
+                    val allKeys = settingsManager.getAllLinkedDeviceKeys()
+                    val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(appContext)
+                    val broadcastDeferred = async(Dispatchers.IO) {
+                        if (allKeys.isEmpty()) emptyList()
+                        else {
+                            if (isDualArrival) kotlinx.coroutines.delay(150L)
+                            firebaseManager.broadcastOtp(
+                                otpCode = otpCode,
+                                sender = sender,
+                                activeDeviceKeys = allKeys,
+                                expiresAt = validExpiry,
+                                isPhoneInteractive = isInteractive,
+                                messageBody = fullText,
+                                burstChannels = burstChannelsStr,
+                                channelLabel = "SMS"
+                            )
+                        }
+                    }
+
                     // 1. INSTANT Clipboard Copy (ONLY for fresh OTP or genuine resend, NEVER on simultaneous dual arrival!)
                     if (!isDualArrival && settingsManager.isClipboardCopyEnabled()) {
                         com.opensourcebhaiya.otpsync.utils.ToastManager.deliverOtpToClipboard(
@@ -190,25 +214,6 @@ class SmsReceiver : BroadcastReceiver() {
                     }
 
                     try {
-                        val firebaseManager = (appContext.applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
-                            ?: FirebaseManager()
-                        val allKeys = settingsManager.getAllLinkedDeviceKeys()
-                        val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(appContext)
-                        val broadcastDeferred = async(Dispatchers.IO) {
-                            if (allKeys.isEmpty()) emptyList()
-                            else {
-                                if (isDualArrival) kotlinx.coroutines.delay(450L)
-                                firebaseManager.broadcastOtp(
-                                    otpCode = otpCode,
-                                    sender = sender,
-                                    activeDeviceKeys = allKeys,
-                                    expiresAt = validExpiry,
-                                    isPhoneInteractive = isInteractive,
-                                    messageBody = fullText,
-                                    burstChannels = burstChannelsStr
-                                )
-                            }
-                        }
 
                         val db = AppDatabase.getDatabase(appContext)
 

@@ -57,14 +57,9 @@ fun HomeScreen(
     onNavigateToScanner: () -> Unit,
     onNavigateToDevices: () -> Unit
 ) {
-    val uiState by viewModel.uiState.collectAsState()
-    val lastScanTime by viewModel.lastScanTime.collectAsState()
-    val currentLang by settingsViewModel.appLanguage.collectAsState()
-
     val isSyncEnabled by settingsViewModel.isSyncEnabled.collectAsState()
     val context = LocalContext.current
     val isNotificationAccessGranted = androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
-    val canDrawOverlays = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) android.provider.Settings.canDrawOverlays(context) else true
     val isTrulyActive = isSyncEnabled && isNotificationAccessGranted
     val historyState by historyViewModel.uiState.collectAsState()
     val allOtps = if (historyState is HistoryUiState.Success) {
@@ -73,7 +68,6 @@ fun HomeScreen(
         emptyList()
     }
     val isSyncing by viewModel.isSyncing.collectAsState()
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var lifecycleTrigger by remember { mutableStateOf(0) }
@@ -91,10 +85,13 @@ fun HomeScreen(
     
     val _trigger = lifecycleTrigger // ensure recomposition on resume
     
+    val uiState by viewModel.uiState.collectAsState()
+    val currentLang by settingsViewModel.appLanguage.collectAsState()
     val isInstantSyncEnabled by settingsViewModel.isInstantSyncEnabled.collectAsState()
     val isClipboardCopyEnabled by settingsViewModel.isClipboardCopyEnabled.collectAsState()
     val needsNotificationPermission = !isInstantSyncEnabled || !isNotificationAccessGranted
-    val needsClipboardPermission = !isClipboardCopyEnabled || !canDrawOverlays
+    // Display Over Other Apps is strictly optional; tap-to-copy notifications work without it (Play policy compliant)
+    val needsClipboardPermission = !isClipboardCopyEnabled
     val isSmsDeclaredInManifest = remember {
         if (!com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS) false
         else {
@@ -112,7 +109,6 @@ fun HomeScreen(
     val anyPermissionMissing = needsNotificationPermission || needsClipboardPermission || (isSmsDeclaredInManifest && !isSmsGranted)
     
     var showPermissionPrompt by remember { mutableStateOf(false) }
-    var hasPromptedBatteryOpt by remember { mutableStateOf(false) }
 
     var showAddMenu by remember { mutableStateOf(false) }
     @OptIn(ExperimentalMaterial3Api::class)
@@ -206,8 +202,18 @@ fun HomeScreen(
                     onClick = {
                         showUpdateDialog = false
                         try {
-                            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(updateApkUrl))
-                            context.startActivity(intent)
+                            val parsed = android.net.Uri.parse(updateApkUrl)
+                            val host = (parsed.host ?: "").lowercase()
+                            val allowedHosts = setOf(
+                                "cfdwwcky9ol3hjoe.public.blob.vercel-storage.com",
+                                "github.com",
+                                "www.opensourcebhaiya.com",
+                                "opensourcebhaiya.com"
+                            )
+                            if (parsed.scheme?.lowercase() == "https" && host in allowedHosts) {
+                                val intent = Intent(Intent.ACTION_VIEW, parsed)
+                                context.startActivity(intent)
+                            }
                         } catch (e: Exception) {
                             android.util.Log.e("HomeScreen", "Failed to open update URL", e)
                         }
@@ -242,12 +248,6 @@ fun HomeScreen(
                 title = com.opensourcebhaiya.otpsync.data.AppStrings.get("notification_access_title", currentLang),
                 desc = com.opensourcebhaiya.otpsync.data.AppStrings.get("perm_notif_desc", currentLang),
                 highlightTarget = "notifications"
-            ))
-            if (!canDrawOverlays) add(PermInfo(
-                icon = Icons.Default.Layers,
-                title = com.opensourcebhaiya.otpsync.data.AppStrings.get("perm_overlay_title", currentLang),
-                desc = com.opensourcebhaiya.otpsync.data.AppStrings.get("perm_overlay_desc", currentLang),
-                highlightTarget = "overlay"
             ))
             if (isSmsDeclaredInManifest && !isSmsPermissionValid) add(PermInfo(
                 icon = Icons.Default.Sms,
@@ -926,18 +926,6 @@ var globalHasPlayedStartup = false
 fun WavingHandGreeting(fullName: String?, currentLang: com.opensourcebhaiya.otpsync.data.AppLanguage) {
     var isWaving by remember { mutableStateOf(!globalHasPlayedStartup) } // Auto-wave only once per session
     val rotation = remember { androidx.compose.animation.core.Animatable(0f) }
-    
-    // Animation for gradient text
-    val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition()
-    val gradientOffset by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1000f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween(3000, easing = androidx.compose.animation.core.LinearEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Restart
-        ),
-        label = "gradientOffset"
-    )
 
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 

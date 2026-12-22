@@ -137,7 +137,7 @@
     }
 
     async function getFirebaseAuthSession(forceRefresh = false) {
-        if (inFlightAuthPromise && !forceRefresh) {
+        if (inFlightAuthPromise) {
             return inFlightAuthPromise;
         }
         const run = (async () => {
@@ -165,9 +165,6 @@
                     !forceRefresh &&
                     now < (existing.expiresAt || 0) - 300_000
                 ) {
-                    return existing;
-                }
-                if (!hasChromeStorage && existing && existing.uid && existing.idToken && !forceRefresh && now < (existing.expiresAt || 0)) {
                     return existing;
                 }
                 if (existing && existing.refreshToken) {
@@ -199,9 +196,7 @@
                 }
             }
         })();
-        if (!forceRefresh) {
-            inFlightAuthPromise = run;
-        }
+        inFlightAuthPromise = run;
         return run;
     }
 

@@ -105,8 +105,54 @@ class FirebaseManager {
     @Volatile private var cachedIdToken: String? = null
     @Volatile private var cachedTokenExpiryMs: Long = 0L
 
+    private data class CachedDeviceSnapshot(
+        val snapshot: OtpTargetRouter.DeviceSnapshotData,
+        val updatedAtMs: Long
+    )
+    @Volatile private var isRtdbConnected: Boolean = false
+    private val liveDeviceSnapshots = java.util.concurrent.ConcurrentHashMap<String, CachedDeviceSnapshot>()
+    private val liveDeviceListeners = java.util.concurrent.ConcurrentHashMap<String, ValueEventListener>()
+    private val deviceKeyMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     val otpsRef = database.getReference("otps")
     val devicesRef = database.getReference("devices")
+
+    fun setRealtimeConnected(connected: Boolean) {
+        isRtdbConnected = connected
+    }
+
+    fun syncLiveDeviceListeners(deviceKeys: Map<String, String>) {
+        deviceKeyMap.clear()
+        deviceKeyMap.putAll(deviceKeys)
+        val validUuids = deviceKeys.keys.filter { UUID_SAFE_REGEX.matches(it) }.toSet()
+        // Detach listeners for unlinked devices
+        for (existingUuid in liveDeviceListeners.keys.toList()) {
+            if (existingUuid !in validUuids) {
+                liveDeviceListeners.remove(existingUuid)?.let { listener ->
+                    try { devicesRef.child(existingUuid).removeEventListener(listener) } catch (_: Exception) {}
+                }
+                liveDeviceSnapshots.remove(existingUuid)
+            }
+        }
+        // Attach real-time listeners for linked devices so hot OTP broadcasts avoid blocking GET roundtrips
+        for (uuid in validUuids) {
+            if (liveDeviceListeners.containsKey(uuid)) continue
+            val listener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val key = deviceKeyMap[uuid] ?: ""
+                    val parsed = parseDataSnapshot(uuid, key, snapshot)
+                    liveDeviceSnapshots[uuid] = CachedDeviceSnapshot(parsed, System.currentTimeMillis())
+                }
+                override fun onCancelled(error: DatabaseError) {}
+            }
+            liveDeviceListeners[uuid] = listener
+            try {
+                devicesRef.child(uuid).addValueEventListener(listener)
+            } catch (_: Exception) {
+                liveDeviceListeners.remove(uuid)
+            }
+        }
+    }
 
     init {
         ensureServerTimeSync()
@@ -236,7 +282,17 @@ class FirebaseManager {
             }
         }
 
-        kotlinx.coroutines.delay(2500)
+        kotlinx.coroutines.delay(1500)
+
+        // Delete otps/$uuid BEFORE devices/$uuid because RTDB rules check devices/$uuid/phoneUid on otps/$uuid writes/deletes
+        val deletedOtpRest = executeRestRequestWithAuthRetry("otps/$uuid.json", "DELETE")
+        if (!deletedOtpRest) {
+            try {
+                withTimeoutOrNull(3500) { otpsRef.child(uuid).removeValue().await() }
+            } catch (e: Exception) {
+                Log.w("FirebaseManager", "SDK otps delete failed for $uuid: ${e.message}")
+            }
+        }
 
         val deletedDeviceRest = executeRestRequestWithAuthRetry("devices/$uuid.json", "DELETE")
         if (!deletedDeviceRest) {
@@ -244,15 +300,6 @@ class FirebaseManager {
                 withTimeoutOrNull(3500) { devicesRef.child(uuid).removeValue().await() }
             } catch (e: Exception) {
                 Log.w("FirebaseManager", "SDK device delete failed for $uuid: ${e.message}")
-            }
-        }
-
-        val deletedOtpRest = executeRestRequestWithAuthRetry("otps/$uuid.json", "DELETE")
-        if (!deletedOtpRest) {
-            try {
-                withTimeoutOrNull(3500) { otpsRef.child(uuid).removeValue().await() }
-            } catch (e: Exception) {
-                Log.w("FirebaseManager", "SDK otps delete failed for $uuid: ${e.message}")
             }
         }
     }
@@ -499,7 +546,8 @@ class FirebaseManager {
         expiresAt: Long,
         isPhoneInteractive: Boolean = false,
         messageBody: String = "",
-        burstChannels: String? = null
+        burstChannels: String? = null,
+        channelLabel: String? = null
     ): List<String> {
         if (activeDeviceKeys.isEmpty()) return emptyList()
         ensureAuthUid()
@@ -507,7 +555,7 @@ class FirebaseManager {
         val sentDeviceUuids = mutableListOf<String>()
         val brandTokens = OtpTargetRouter.extractBrandTokens(sender, messageBody)
 
-        // Fetch device snapshots in parallel via fast HTTPS REST + Firebase SDK fallback
+        // Fetch device snapshots in parallel (0ms in-memory hit when RTDB WebSocket is live & fresh!)
         val fetchedSnapshots = fetchDeviceSnapshots(activeDeviceKeys)
         val serverNow = getServerNow()
         val candidates = fetchedSnapshots.map { snapData ->
@@ -530,7 +578,7 @@ class FirebaseManager {
                     try {
                         val dispatchTime = getServerNow()
                         val targetTag = if (targetsToSend.size == 1) uuid else "ALL"
-                        val encryptedData = encryptAesGcm(otpCode, sender, dispatchTime, expiresAt, keyBase64, targetTag, burstChannels)
+                        val encryptedData = encryptAesGcm(otpCode, sender, dispatchTime, expiresAt, keyBase64, targetTag, burstChannels, channelLabel)
 
                         // Fast path: Direct HTTPS REST PUT (~120-250ms) avoids 2000ms cold-start WebSocket stall
                         val restSent = pushOtpViaRest(uuid, encryptedData)
@@ -584,15 +632,25 @@ class FirebaseManager {
     private suspend fun fetchDeviceSnapshots(
         activeDeviceKeys: Map<String, String>
     ): List<OtpTargetRouter.DeviceSnapshotData> = coroutineScope {
+        val nowMs = System.currentTimeMillis()
         activeDeviceKeys.map { (uuid, key) ->
             async {
                 if (!UUID_SAFE_REGEX.matches(uuid)) {
                     return@async OtpTargetRouter.DeviceSnapshotData(uuid, key, exists = false)
                 }
 
-                // Fast path: Direct HTTPS REST fetch avoids slow WebSocket cold-start delays on background SMS wakeups
+                // Hot path: if live RTDB WebSocket is connected and pushed this device snapshot within 6.5s, skip blocking GET!
+                if (isRtdbConnected) {
+                    val cached = liveDeviceSnapshots[uuid]
+                    if (cached != null && cached.snapshot.exists && (nowMs - cached.updatedAtMs) <= 6_500L) {
+                        return@async cached.snapshot.copy(keyBase64 = key)
+                    }
+                }
+
+                // Direct HTTPS REST fetch avoids slow WebSocket cold-start delays on background SMS wakeups
                 val restData = fetchDeviceViaRest(uuid, key)
                 if (restData != null) {
+                    liveDeviceSnapshots[uuid] = CachedDeviceSnapshot(restData, System.currentTimeMillis())
                     return@async restData
                 }
 
@@ -600,7 +658,9 @@ class FirebaseManager {
                 try {
                     withTimeoutOrNull(1200) {
                         val snapshot = devicesRef.child(uuid).get().await()
-                        parseDataSnapshot(uuid, key, snapshot)
+                        parseDataSnapshot(uuid, key, snapshot).also { parsed ->
+                            liveDeviceSnapshots[uuid] = CachedDeviceSnapshot(parsed, System.currentTimeMillis())
+                        }
                     } ?: OtpTargetRouter.DeviceSnapshotData(uuid, key, exists = false)
                 } catch (e: Exception) {
                     Log.w("FirebaseManager", "Device snapshot fetch failed for $uuid: ${e.message}")
@@ -793,7 +853,8 @@ class FirebaseManager {
         expiresAt: Long,
         keyBase64: String,
         targetUuid: String = "ALL",
-        burstChannels: String? = null
+        burstChannels: String? = null,
+        channelLabel: String? = null
     ): Map<String, String> {
         val keyBytes = try {
             Base64.decode(keyBase64.trim(), Base64.DEFAULT)
@@ -813,11 +874,12 @@ class FirebaseManager {
         cipher.init(Cipher.ENCRYPT_MODE, secretKey, parameterSpec)
 
         val safeSender = sender.replace("|", "-").trim().take(120)
-        val safeBurst = burstChannels?.replace("|", "-")?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
-        val payload = if (safeBurst != null) {
-            "$otpCode|$safeSender|$timestamp|$expiresAt|$targetUuid|$safeBurst"
-        } else {
-            "$otpCode|$safeSender|$timestamp|$expiresAt|$targetUuid"
+        val safeBurst = burstChannels?.replace("|", "-")?.trim()?.take(100) ?: ""
+        val safeChannel = channelLabel?.replace("|", "-")?.trim()?.take(40) ?: ""
+        val payload = when {
+            safeChannel.isNotEmpty() -> "$otpCode|$safeSender|$timestamp|$expiresAt|$targetUuid|$safeBurst|$safeChannel"
+            safeBurst.isNotEmpty() -> "$otpCode|$safeSender|$timestamp|$expiresAt|$targetUuid|$safeBurst"
+            else -> "$otpCode|$safeSender|$timestamp|$expiresAt|$targetUuid"
         }
         val cipherText = cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
 

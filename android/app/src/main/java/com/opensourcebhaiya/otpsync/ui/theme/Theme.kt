@@ -29,20 +29,6 @@ private val DarkColorScheme = darkColorScheme(
     error = ErrorRed
 )
 
-private val LightColorScheme = darkColorScheme( // Force dark theme everywhere
-    primary = PurpleAccent,
-    onPrimary = TextPrimary,
-    secondary = SuccessGreen,
-    onSecondary = DarkBackground,
-    background = DarkBackground,
-    onBackground = TextPrimary,
-    surface = DarkSurface,
-    onSurface = TextPrimary,
-    surfaceVariant = DarkSurfaceVariant,
-    onSurfaceVariant = TextSecondary,
-    error = ErrorRed
-)
-
 @Composable
 fun OtpSyncTheme(
     darkTheme: Boolean = true, // Forced dark mode for premium look
