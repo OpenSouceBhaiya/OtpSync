@@ -39,10 +39,12 @@ android/.idea/
 *.apk
 *.aab
 
-# Android signing keystore (if accidentally placed in project dir)
+# Android signing keystore & Play Console service account keys (NEVER commit)
 *.jks
 *.keystore
 google-services.json
+play-publisher-key.json
+*-service-account.json
 
 # ── Node.js / npm ─────────────────────────────────────────────────────────────
 node_modules/
