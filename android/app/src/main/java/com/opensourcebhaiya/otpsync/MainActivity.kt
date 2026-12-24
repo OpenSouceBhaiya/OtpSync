@@ -79,13 +79,16 @@ class MainActivity : FragmentActivity() {
 
     // Polling service removed since backend handles it
 
+    private var isShowingCrashRecovery = false
+
     override fun onResume() {
         super.onResume()
+        if (isShowingCrashRecovery) return
         // Reset adaptive polling to fast interval when app is opened
         com.opensourcebhaiya.otpsync.AppState.lastActiveTimeMs = System.currentTimeMillis()
         try {
             settingsViewModel.refreshDevicePresenceFast()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     private val currentIntent = kotlinx.coroutines.flow.MutableStateFlow<Intent?>(null)
@@ -105,10 +108,14 @@ class MainActivity : FragmentActivity() {
         )
         
         super.onCreate(savedInstanceState)
-        
-        // --- CRASH LOG CHECK (Root UncaughtExceptionHandler lives in OtpSyncApplication) ---
+
+        // --- ROOT CRASH RECOVERY (Runs BEFORE Compose, ViewModels, Room, SQLCipher, or Firebase) ---
         val crashPrefs = getSharedPreferences("crash_logs", android.content.Context.MODE_PRIVATE)
         val lastCrash = crashPrefs.getString("last_crash", null)
+        if (!lastCrash.isNullOrBlank()) {
+            showRootCrashRecoveryUi(crashPrefs, lastCrash)
+            return
+        }
         
         // Wrap non-critical startup tasks in try-catch so they never block UI or crash dialog display
         try {
@@ -165,9 +172,6 @@ class MainActivity : FragmentActivity() {
                 }
                 val intentState by currentIntent.collectAsState()
 
-                var showCrashDialog by androidx.compose.runtime.saveable.rememberSaveable {
-                    mutableStateOf(lastCrash != null)
-                }
                 val currentLang by settingsViewModel.appLanguage.collectAsState()
                 val layoutDir = if (currentLang == com.opensourcebhaiya.otpsync.data.AppLanguage.AR) {
                     androidx.compose.ui.unit.LayoutDirection.Rtl
@@ -182,115 +186,7 @@ class MainActivity : FragmentActivity() {
 
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides layoutDir) {
             OtpSyncTheme {
-                if (isUnlocked && showCrashDialog && lastCrash != null) {
-                    val context = LocalContext.current
-                    AlertDialog(
-                        onDismissRequest = { },
-                        title = { 
-                            Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("crash_title", currentLang), fontWeight = FontWeight.Bold, color = Color.White) 
-                        },
-                        text = { 
-                            Column {
-                                Text("\"Every bug is a feature waiting to be born.\" \uD83D\uDE80", fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, color = Color(0xFFA1A1AA))
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("crash_body", currentLang), color = Color.White)
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Box(modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 96.dp, max = 220.dp)
-                                    .background(Color(0xFF2D2938), RoundedCornerShape(8.dp))
-                                    .padding(10.dp)
-                                ) {
-                                    LazyColumn {
-                                        item { Text(lastCrash, style = MaterialTheme.typography.bodySmall, color = Color.LightGray) }
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(12.dp))
-                                OutlinedButton(
-                                    onClick = {
-                                        com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(
-                                            context = context,
-                                            label = "Crash Log",
-                                            value = lastCrash,
-                                            isSensitive = false,
-                                            legacyToastMessage = com.opensourcebhaiya.otpsync.data.AppStrings.get("copied_label", currentLang)
-                                        )
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF00FFA3)),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF00FFA3))
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ContentCopy,
-                                        contentDescription = "Copy Log",
-                                        modifier = Modifier.size(16.dp),
-                                        tint = Color(0xFF00FFA3)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("copy_crash_log", currentLang), fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        },
-                        confirmButton = {
-                            Button(onClick = {
-                                com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(
-                                    context = context,
-                                    label = "Crash Log",
-                                    value = lastCrash,
-                                    isSensitive = false,
-                                    legacyToastMessage = ""
-                                )
-
-                                val subject = "Crash Report: OTP Sync Android"
-                                val body = "Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})\n\nCrash Log:\n$lastCrash"
-                                val uriText = "mailto:bug-report@opensourcebhaiya.com?" +
-                                    "subject=" + android.net.Uri.encode(subject) +
-                                    "&body=" + android.net.Uri.encode(body)
-
-                                val emailIntent = Intent(Intent.ACTION_SENDTO).apply {
-                                    data = android.net.Uri.parse(uriText)
-                                    putExtra(Intent.EXTRA_EMAIL, arrayOf("bug-report@opensourcebhaiya.com"))
-                                    putExtra(Intent.EXTRA_SUBJECT, subject)
-                                    putExtra(Intent.EXTRA_TEXT, body)
-                                }
-                                var launched = false
-                                try {
-                                    context.startActivity(Intent.createChooser(emailIntent, "Send crash report..."))
-                                    launched = true
-                                } catch (_: Exception) {
-                                    try {
-                                        val genericIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "message/rfc822"
-                                            putExtra(Intent.EXTRA_EMAIL, arrayOf("bug-report@opensourcebhaiya.com"))
-                                            putExtra(Intent.EXTRA_SUBJECT, subject)
-                                            putExtra(Intent.EXTRA_TEXT, body)
-                                        }
-                                        context.startActivity(Intent.createChooser(genericIntent, "Send crash report..."))
-                                        launched = true
-                                    } catch (_: Exception) {
-                                        com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Log copied! Please email bug-report@opensourcebhaiya.com", android.widget.Toast.LENGTH_LONG)
-                                    }
-                                }
-
-                                if (launched) {
-                                    crashPrefs.edit().remove("last_crash").apply()
-                                    showCrashDialog = false
-                                }
-                            }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) {
-                                Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("report_developer", currentLang))
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = {
-                                crashPrefs.edit().remove("last_crash").apply()
-                                showCrashDialog = false
-                            }) {
-                                Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("dismiss_btn", currentLang), color = Color.Gray)
-                            }
-                        },
-                        containerColor = Color(0xFF1E1926)
-                    )
-                } else if (isUnlocked) {
+                if (isUnlocked) {
                     val context = LocalContext.current
                     fun android.net.NetworkCapabilities?.hasValidatedInternet(): Boolean {
                         return this != null &&
@@ -522,6 +418,16 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun showRootCrashRecoveryUi(crashPrefs: android.content.SharedPreferences, crashLog: String) {
+        isShowingCrashRecovery = true
+        try {
+            setContentView(android.view.View(this).apply {
+                setBackgroundColor(android.graphics.Color.parseColor("#120F1A"))
+            })
+        } catch (_: Throwable) {}
+        showNativeCrashDialog(crashLog, crashPrefs)
+    }
+
     private fun showNativeCrashDialog(crashLog: String, crashPrefs: android.content.SharedPreferences) {
         try {
             val boundedCrash = if (crashLog.length > 12_000) crashLog.take(12_000) + "\n...[truncated]" else crashLog
@@ -538,15 +444,17 @@ class MainActivity : FragmentActivity() {
             }
             scrollView.addView(textView)
 
-            android.app.AlertDialog.Builder(this)
+            android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Oops! OTP Sync hit a bump \uD83D\uDE1E")
                 .setMessage("The app encountered an error. Please report it so we can fix it immediately!\n\n\"Every bug is a feature waiting to be born.\" \uD83D\uDE80")
                 .setView(scrollView)
                 .setCancelable(false)
                 .setPositiveButton("Report to Developer") { _, _ ->
-                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Crash Log", boundedCrash))
-                    
+                    try {
+                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("Crash Log", boundedCrash))
+                    } catch (_: Throwable) {}
+
                     val subject = "Crash Report: OTP Sync Android"
                     val body = "Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})\n\nCrash Log:\n$boundedCrash"
                     val uriText = "mailto:bug-report@opensourcebhaiya.com?" +
@@ -554,21 +462,32 @@ class MainActivity : FragmentActivity() {
                         "&body=" + android.net.Uri.encode(body)
                     val emailIntent = Intent(Intent.ACTION_SENDTO).apply {
                         data = android.net.Uri.parse(uriText)
+                        putExtra(Intent.EXTRA_EMAIL, arrayOf("bug-report@opensourcebhaiya.com"))
+                        putExtra(Intent.EXTRA_SUBJECT, subject)
+                        putExtra(Intent.EXTRA_TEXT, body)
                     }
                     try {
                         startActivity(Intent.createChooser(emailIntent, "Send crash report..."))
-                    } catch (_: Exception) {}
+                    } catch (_: Throwable) {
+                        try {
+                            val genericIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "message/rfc822"
+                                putExtra(Intent.EXTRA_EMAIL, arrayOf("bug-report@opensourcebhaiya.com"))
+                                putExtra(Intent.EXTRA_SUBJECT, subject)
+                                putExtra(Intent.EXTRA_TEXT, body)
+                            }
+                            startActivity(Intent.createChooser(genericIntent, "Send crash report..."))
+                        } catch (_: Throwable) {}
+                    }
                     crashPrefs.edit().remove("last_crash").commit()
                     finish()
                 }
                 .setNeutralButton("Copy & Restart") { _, _ ->
-                    com.opensourcebhaiya.otpsync.utils.ToastManager.copyToClipboard(
-                        context = this,
-                        label = "Crash Log",
-                        value = boundedCrash,
-                        isSensitive = false,
-                        legacyToastMessage = "Crash log copied to clipboard!"
-                    )
+                    try {
+                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("Crash Log", boundedCrash))
+                        Toast.makeText(this, "Crash log copied to clipboard!", Toast.LENGTH_SHORT).show()
+                    } catch (_: Throwable) {}
                     crashPrefs.edit().remove("last_crash").commit()
                     startActivity(Intent(this, MainActivity::class.java).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -580,7 +499,7 @@ class MainActivity : FragmentActivity() {
                     finish()
                 }
                 .show()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             android.util.Log.e("MainActivity", "Failed to show native crash dialog: ${e.message}")
         }
     }

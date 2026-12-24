@@ -57,6 +57,12 @@
 -dontwarn androidx.camera.**
 -dontwarn com.google.mlkit.**
 
+# ── Compose UI 1.6.x + Lifecycle 2.8.x LocalLifecycleOwner reflection bridge ──
+-keep class androidx.compose.ui.platform.AndroidCompositionLocals_androidKt {
+    public static *** getLocal*();
+}
+-keep class androidx.lifecycle.compose.LocalLifecycleOwnerKt { *; }
+
 # ── OkHttp ──
 -dontwarn okhttp3.**
 -dontwarn okio.**
