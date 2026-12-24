@@ -79,6 +79,23 @@ def upload_bundle(token: str, package_name: str, edit_id: str, aab_path: Path) -
     return resp.json()
 
 
+def fetch_existing_release_notes(token: str, package_name: str, edit_id: str, track: str) -> list[dict]:
+    """Fetch existing releaseNotes from the latest release on a track so updates preserve them."""
+    resp = requests.get(
+        f"{API_BASE}/applications/{package_name}/edits/{edit_id}/tracks/{track}",
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30,
+    )
+    if not resp.ok:
+        return []
+    releases = resp.json().get("releases") or []
+    for rel in releases:
+        notes = rel.get("releaseNotes")
+        if notes:
+            return notes
+    return []
+
+
 def update_track(
     token: str,
     package_name: str,
@@ -87,6 +104,7 @@ def update_track(
     version_code: int,
     status: str,
     release_name: str | None,
+    release_notes: list[dict] | None = None,
 ) -> dict:
     """Assign the uploaded bundle versionCode to a Play Console release track."""
     release_obj: dict = {
@@ -95,6 +113,8 @@ def update_track(
     }
     if release_name:
         release_obj["name"] = release_name
+    if release_notes:
+        release_obj["releaseNotes"] = release_notes
 
     resp = requests.put(
         f"{API_BASE}/applications/{package_name}/edits/{edit_id}/tracks/{track}",
@@ -151,10 +171,11 @@ def main() -> int:
         return 0
 
     try:
+        notes = fetch_existing_release_notes(token, args.package, edit_id, args.track)
         bundle_info = upload_bundle(token, args.package, edit_id, args.aab)
         ver_code = int(bundle_info["versionCode"])
         print(f"Uploaded {args.aab.name} -> versionCode={ver_code}")
-        update_track(token, args.package, edit_id, args.track, ver_code, args.status, args.release_name)
+        update_track(token, args.package, edit_id, args.track, ver_code, args.status, args.release_name, notes)
         commit_edit(token, args.package, edit_id)
         print(f"Committed {args.package} v{ver_code} to track={args.track} ({args.status}).")
         return 0
