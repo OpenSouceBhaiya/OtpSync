@@ -1049,4 +1049,68 @@ object OtpExtractor {
         }
         return calculated
     }
+
+    /**
+     * Prevents OTP codes, OTP prompt phrases, or generic notification counts from ever
+     * leaking into the displayed sender ("From") label on Android cards or Chrome toasts.
+     */
+    fun isInvalidOrOtpSender(candidate: String?, otpCode: String): Boolean {
+        val trimmed = candidate?.trim() ?: return true
+        if (trimmed.isEmpty()) return true
+        val lower = trimmed.lowercase()
+
+        val normalizedCandidate = trimmed.replace(Regex("[\\s-]+"), "")
+        val normalizedOtp = otpCode.replace(Regex("[\\s-]+"), "")
+        if (normalizedOtp.isNotEmpty()) {
+            if (normalizedCandidate.equals(normalizedOtp, ignoreCase = true)) return true
+            if (normalizedOtp.length >= 4 && normalizedCandidate.contains(normalizedOtp, ignoreCase = true)) return true
+        }
+
+        if (lower in setOf("gmail", "messages", "inbox", "mail", "outlook", "email", "sms", "otp sync", "warning", "alert", "notification", "null", "undefined")) {
+            return true
+        }
+        if (trimmed.matches(Regex("^\\d{1,3}$"))) return true
+        if (lower.matches(Regex("^\\d+\\s+(?:new|unread)?\\s*(?:messages?|emails?|mails?|notifications?|chats?).*"))) return true
+        if (lower.matches(Regex("^(?:your\\s+)?(?:otp|aotp|verification|security|login|signin|sign-in|auth|authentication|passcode|pin|one[- ]time)\\b.*\\d+.*"))) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Resolves a human-readable sender name, falling back from generic group counters or
+     * OTP-containing titles to conversationTitle, subText, extracted brand tokens, or appName.
+     */
+    fun resolveCleanNotificationSender(
+        rawSender: String?,
+        otpCode: String,
+        conversationTitle: String?,
+        subText: String?,
+        messageBody: String?,
+        fallbackAppName: String
+    ): String {
+        val candidates = listOfNotNull(
+            rawSender?.takeIf { !isInvalidOrOtpSender(it, otpCode) },
+            conversationTitle?.takeIf { !isInvalidOrOtpSender(it, otpCode) },
+            subText?.takeIf { !isInvalidOrOtpSender(it, otpCode) }
+        )
+        if (candidates.isNotEmpty()) {
+            return candidates.first().trim()
+        }
+        val brand = messageBody?.let { body ->
+            OtpTargetRouter.extractBrandTokens("", body)
+                .firstOrNull { !isInvalidOrOtpSender(it, otpCode) }
+                ?.replaceFirstChar { ch -> ch.uppercase() }
+        }
+        if (!brand.isNullOrBlank()) return brand
+        val cleanFallback = fallbackAppName.trim()
+        val fallbackContainsOtp = otpCode.replace(Regex("[\\s-]+"), "").let { norm ->
+            norm.length >= 4 && cleanFallback.replace(Regex("[\\s-]+"), "").contains(norm, ignoreCase = true)
+        }
+        return if (cleanFallback.isNotBlank() && !fallbackContainsOtp && !cleanFallback.matches(Regex("^\\d+$"))) {
+            cleanFallback
+        } else {
+            "OTP Sync"
+        }
+    }
 }

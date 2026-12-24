@@ -788,5 +788,53 @@ class OtpExtractorTest {
         val resYearLike = OtpExtractor.extractOtp(null, yearLikeOtp, null, now)
         assertEquals("2026", resYearLike?.code)
     }
+
+    @Test
+    fun testResolveCleanNotificationSenderRejectsOtpAndDigits() {
+        assertEquals(
+            "HDFC Bank",
+            OtpExtractor.resolveCleanNotificationSender(
+                rawSender = "196452",
+                otpCode = "196452",
+                conversationTitle = "HDFC Bank",
+                subText = "SMS",
+                messageBody = "Your OTP is 196452",
+                fallbackAppName = "Messages"
+            )
+        )
+        assertEquals(
+            "Gmail",
+            OtpExtractor.resolveCleanNotificationSender(
+                rawSender = "Your OTP is 192837",
+                otpCode = "192837",
+                conversationTitle = null,
+                subText = "Gmail",
+                messageBody = "Your verification code is 192837",
+                fallbackAppName = "Gmail"
+            )
+        )
+        assertEquals(
+            "Amazon",
+            OtpExtractor.resolveCleanNotificationSender(
+                rawSender = "Amazon",
+                otpCode = "482910",
+                conversationTitle = null,
+                subText = null,
+                messageBody = "Your Amazon OTP is 482910",
+                fallbackAppName = "SMS"
+            )
+        )
+        assertEquals(
+            "SMS",
+            OtpExtractor.resolveCleanNotificationSender(
+                rawSender = "1",
+                otpCode = "192837",
+                conversationTitle = "",
+                subText = "1",
+                messageBody = "Code is 192837",
+                fallbackAppName = "SMS"
+            )
+        )
+    }
 }
 

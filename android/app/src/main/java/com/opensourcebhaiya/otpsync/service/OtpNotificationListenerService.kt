@@ -418,7 +418,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
                         if (res != null) {
                             extractedOtp = res
                             val lineSender = extractSenderFromLine(lineStr)
-                            if (!lineSender.isNullOrBlank()) {
+                            if (!lineSender.isNullOrBlank() && !OtpExtractor.isInvalidOrOtpSender(lineSender, res.code)) {
                                 resolvedSender = lineSender
                             }
                             break
@@ -465,6 +465,14 @@ class OtpNotificationListenerService : NotificationListenerService() {
                 }
 
                 if (extractedOtp != null) {
+                    resolvedSender = OtpExtractor.resolveCleanNotificationSender(
+                        rawSender = resolvedSender,
+                        otpCode = extractedOtp.code,
+                        conversationTitle = capturedConversationTitle,
+                        subText = capturedSubText,
+                        messageBody = capturedFullText,
+                        fallbackAppName = if (isSmsApp) "SMS" else appName
+                    )
                     // Guard against same-notification visual updates (e.g. Truecaller tag enrichment / relative timestamps) re-triggering the same OTP
                     if (extractedVia != "messagingText") {
                         val suppressedSameNotif = synchronized(seenNotifLock) {

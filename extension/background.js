@@ -1046,9 +1046,16 @@ async function handleEncryptedOtpSerialized(ivBase64, dataBase64, cryptoKey) {
         if (parts.length < 2) return;
 
         const otpCode = parts[0].trim();
-        const sender = parts[1].trim();
+        const rawSender = parts[1].trim();
         const rawBurstChannels = parts.length >= 6 ? parts[5].trim() : '';
         const latestChannel = parts.length >= 7 ? parts[6].trim() : '';
+        const senderLooksBogus = !rawSender ||
+            rawSender === otpCode ||
+            (otpCode.length >= 4 && rawSender.includes(otpCode)) ||
+            /^(?:\d{1,3}|null|undefined|warn|warning)$/i.test(rawSender);
+        const sender = senderLooksBogus
+            ? (latestChannel || rawBurstChannels || 'OTP Sync')
+            : rawSender;
 
         const now = Date.now();
         const stored = await ensureSwConfigLoaded();
