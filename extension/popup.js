@@ -403,6 +403,13 @@ document.addEventListener('DOMContentLoaded', async () => {
             showLinkedState(data.userName || null);
             startStatusLoop(data.uuid);
         } else {
+            // Unlinked QR flow: never get wedged on a stale internetOffline flag from an old session
+            if (navigator.onLine && window.isFetchOffline) {
+                window.isFetchOffline = false;
+                window.consecutiveFetchFailures = 0;
+                chrome.storage.local.set({ internetOffline: false }).catch(() => {});
+                if (typeof window.updateNetworkStatus === 'function') window.updateNetworkStatus();
+            }
             startQRFlow(data);
         }
     });
@@ -798,6 +805,19 @@ document.addEventListener('DOMContentLoaded', async () => {
             isPollInFlight = true;
             try {
                 const response = await OtpSyncAuth.authFetch(firebaseUrl, { cache: 'no-store', timeoutMs: 4000 });
+                if (response.status === 401 || response.status === 403) {
+                    // Normal while unlinked: RTDB denies /devices/{uuid} reads until phone scans QR & writes extUid.
+                    // Receiving HTTP 401/403 proves internet reachability, so clear any stale offline banner.
+                    const wasOffline = window.isFetchOffline;
+                    window.consecutiveFetchFailures = 0;
+                    if (wasOffline && navigator.onLine) {
+                        window.isFetchOffline = false;
+                        chrome.storage.local.set({ internetOffline: false }).catch(() => {});
+                        if (typeof window.updateNetworkStatus === 'function') window.updateNetworkStatus();
+                        chrome.runtime.sendMessage({ action: "online_check" }).catch(() => {});
+                    }
+                    return;
+                }
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
                 const wasOffline = window.isFetchOffline;
                 window.consecutiveFetchFailures = 0;
