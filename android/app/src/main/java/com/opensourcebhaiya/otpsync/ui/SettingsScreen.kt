@@ -42,6 +42,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -76,6 +79,28 @@ fun SettingsScreen(
 
     val context = LocalContext.current
     val scrollState = rememberScrollState()
+    var scrollColumnCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var rcsCardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var languageRowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var contactUsCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var bugReportCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val rcsBringIntoView = remember { BringIntoViewRequester() }
+    val languageBringIntoView = remember { BringIntoViewRequester() }
+    val contactUsBringIntoView = remember { BringIntoViewRequester() }
+    val bugReportBringIntoView = remember { BringIntoViewRequester() }
+
+    suspend fun scrollTargetCleanly(targetCoords: LayoutCoordinates?, fallbackRequester: BringIntoViewRequester) {
+        // Yield briefly so post-navigation layout measurements are finalized
+        kotlinx.coroutines.delay(90)
+        val parent = scrollColumnCoords
+        if (parent != null && parent.isAttached && targetCoords != null && targetCoords.isAttached) {
+            val localY = parent.localPositionOf(targetCoords, Offset.Zero).y
+            val targetScroll = (localY - 140f).toInt().coerceIn(0, scrollState.maxValue)
+            scrollState.animateScrollTo(targetScroll)
+        } else {
+            fallbackRequester.bringIntoView()
+        }
+    }
 
     val isSmsDeclaredInManifest = remember {
         if (!com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS) false
@@ -271,6 +296,7 @@ fun SettingsScreen(
                 .fillMaxWidth()
                 .fillMaxHeight()
                 .verticalScroll(scrollState)
+                .onGloballyPositioned { scrollColumnCoords = it }
                 .padding(24.dp),
             horizontalAlignment = Alignment.Start
         ) {
@@ -550,6 +576,234 @@ fun SettingsScreen(
                 )
             }
 
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Known OS Limitation (Android 15+ & RCS Business Messages) Card
+            val highlightRcsState by viewModel.highlightRcsLimitation.collectAsState()
+            val isRcsHighlighted = highlightRcsState || (highlight == "rcs_limitation")
+            val rcsHighlightBg by animateColorAsState(
+                targetValue = if (isRcsHighlighted) Color(0xFF3E2914) else Color(0xFF171422),
+                animationSpec = tween(durationMillis = 700),
+                label = "rcs_highlight_bg"
+            )
+            var rcsPulseTriggered by remember { mutableStateOf(false) }
+            LaunchedEffect(highlightRcsState, highlight) {
+                if (highlightRcsState || highlight == "rcs_limitation") {
+                    scrollTargetCleanly(rcsCardCoords, rcsBringIntoView)
+                    rcsPulseTriggered = true
+                    kotlinx.coroutines.delay(450)
+                    rcsPulseTriggered = false
+                    kotlinx.coroutines.delay(1800)
+                    viewModel.clearHighlightRcsLimitation()
+                }
+            }
+            val rcsPulseScale by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (rcsPulseTriggered) 1.03f else 1f,
+                animationSpec = tween(380, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                label = "rcs_pulse_scale"
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { rcsCardCoords = it }
+                    .bringIntoViewRequester(rcsBringIntoView)
+                    .graphicsLayer(scaleX = rcsPulseScale, scaleY = rcsPulseScale)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(rcsHighlightBg)
+                    .border(
+                        width = if (isRcsHighlighted) 1.5.dp else 1.dp,
+                        color = if (isRcsHighlighted) Color(0xFFF59E0B) else Color(0xFFF59E0B).copy(alpha = 0.28f),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .padding(16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = Color(0xFFF59E0B),
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_title", currentLang),
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_subtitle", currentLang),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFFBBF24)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF451A03))
+                        .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_badge", currentLang),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFFDE68A),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_desc", currentLang),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    lineHeight = 18.sp
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_steps_label", currentLang),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFFBBF24),
+                    letterSpacing = 0.8.sp
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                val stepData = listOf(
+                    Triple(
+                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step1_label", currentLang),
+                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step1_text", currentLang),
+                        Color(0xFF60A5FA)
+                    ),
+                    Triple(
+                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step2_label", currentLang),
+                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step2_text", currentLang),
+                        Color(0xFF818CF8)
+                    ),
+                    Triple(
+                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step3_label", currentLang),
+                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step3_text", currentLang),
+                        Color(0xFF34D399)
+                    )
+                )
+                stepData.forEach { (stepLabel, stepText, accent) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF1E1B2E))
+                            .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stepLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = accent,
+                            modifier = Modifier.widthIn(min = 52.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stepText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                val launch = context.packageManager.getLaunchIntentForPackage("com.google.android.apps.messaging")
+                                    ?: Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_APP_MESSAGING) }
+                                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(launch)
+                            } catch (_: Exception) {
+                                com.opensourcebhaiya.otpsync.utils.ToastManager.show(context, "Open Google Messages > Settings > RCS chats", android.widget.Toast.LENGTH_SHORT)
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.4f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_open_messages_btn", currentLang),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFFFDE68A),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+
+                    if (!com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS || android.os.Build.VERSION.SDK_INT >= 35) {
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    val notifIntent = Intent("android.settings.NOTIFICATION_SETTINGS").apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(notifIntent)
+                                } catch (_: Exception) {
+                                    try {
+                                        val fallbackIntent = Intent(Settings.ACTION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                        context.startActivity(fallbackIntent)
+                                    } catch (_: Exception) {}
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_notif_settings_btn", currentLang),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.Top) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = Color(0xFF34D399),
+                        modifier = Modifier.size(16.dp).padding(top = 1.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS) {
+                            com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_footer_sms", currentLang)
+                        } else {
+                            com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_footer_play", currentLang)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFA7F3D0).copy(alpha = 0.85f),
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(32.dp))
 
 
@@ -566,7 +820,7 @@ fun SettingsScreen(
 
             LaunchedEffect(highlightLanguage) {
                 if (highlightLanguage) {
-                    scrollState.animateScrollTo(10000)
+                    scrollTargetCleanly(languageRowCoords, languageBringIntoView)
                     highlightLanguageTriggered = true
                     kotlinx.coroutines.delay(400)
                     highlightLanguageTriggered = false
@@ -595,6 +849,8 @@ fun SettingsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onGloballyPositioned { languageRowCoords = it }
+                            .bringIntoViewRequester(languageBringIntoView)
                             .graphicsLayer(scaleX = pulseLanguageScale, scaleY = pulseLanguageScale)
                             .background(highlightLanguageColor, shape = RoundedCornerShape(8.dp))
                             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -785,7 +1041,7 @@ fun SettingsScreen(
             var highlightContactUsTriggered by remember { mutableStateOf(false) }
             LaunchedEffect(highlightContactUs) {
                 if (highlightContactUs) {
-                    scrollState.animateScrollTo(10000)
+                    scrollTargetCleanly(contactUsCoords, contactUsBringIntoView)
                     highlightContactUsTriggered = true
                     kotlinx.coroutines.delay(400)
                     highlightContactUsTriggered = false
@@ -804,6 +1060,8 @@ fun SettingsScreen(
                 subtitle = com.opensourcebhaiya.otpsync.data.AppStrings.get("contact_us_sub", currentLang),
                 icon = Icons.Default.Email,
                 modifier = Modifier
+                    .onGloballyPositioned { contactUsCoords = it }
+                    .bringIntoViewRequester(contactUsBringIntoView)
                     .graphicsLayer(scaleX = contactUsPulseScale, scaleY = contactUsPulseScale)
                     .background(highlightContactUsColor, shape = RoundedCornerShape(8.dp)),
                 onClick = {
@@ -825,7 +1083,7 @@ fun SettingsScreen(
             var highlightTriggered by remember { mutableStateOf(false) }
             LaunchedEffect(highlightBugReport) {
                 if (highlightBugReport) {
-                    scrollState.animateScrollTo(10000)
+                    scrollTargetCleanly(bugReportCoords, bugReportBringIntoView)
                     highlightTriggered = true
                     kotlinx.coroutines.delay(400)
                     highlightTriggered = false
@@ -845,6 +1103,8 @@ fun SettingsScreen(
                 subtitle = com.opensourcebhaiya.otpsync.data.AppStrings.get("report_bug_sub", currentLang),
                 icon = Icons.Default.BugReport,
                 modifier = Modifier
+                    .onGloballyPositioned { bugReportCoords = it }
+                    .bringIntoViewRequester(bugReportBringIntoView)
                     .graphicsLayer(scaleX = pulseScale, scaleY = pulseScale)
                     .background(highlightColor, shape = RoundedCornerShape(8.dp)),
                 onClick = {

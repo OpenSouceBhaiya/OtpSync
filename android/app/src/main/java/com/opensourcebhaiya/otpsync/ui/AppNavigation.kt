@@ -128,6 +128,12 @@ fun AppNavigation(
                         }
                         settingsViewModel.triggerHighlightLanguage()
                     }
+                    "rcs_limitation" -> {
+                        navController.navigate("settings") {
+                            popUpTo(0)
+                        }
+                        settingsViewModel.triggerHighlightRcsLimitation()
+                    }
                     "diagnostics", "logs" -> {
                         if (com.opensourcebhaiya.otpsync.BuildConfig.SHOW_DIAGNOSTICS) {
                             navController.navigate("diagnostics") {

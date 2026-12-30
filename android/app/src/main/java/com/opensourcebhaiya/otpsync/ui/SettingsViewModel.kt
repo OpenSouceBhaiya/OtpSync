@@ -528,6 +528,17 @@ class SettingsViewModel(
         _highlightLanguage.value = false
     }
 
+    private val _highlightRcsLimitation = MutableStateFlow(false)
+    val highlightRcsLimitation: StateFlow<Boolean> = _highlightRcsLimitation.asStateFlow()
+
+    fun triggerHighlightRcsLimitation() {
+        _highlightRcsLimitation.value = true
+    }
+
+    fun clearHighlightRcsLimitation() {
+        _highlightRcsLimitation.value = false
+    }
+
     fun addAccountEmail(email: String, displayName: String?, serverAuthCode: String?, context: android.content.Context) {
         viewModelScope.launch {
             settingsManager.addAccountEmail(email)

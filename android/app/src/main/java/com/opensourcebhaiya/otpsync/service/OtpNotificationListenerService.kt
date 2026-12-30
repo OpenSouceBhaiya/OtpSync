@@ -312,6 +312,10 @@ class OtpNotificationListenerService : NotificationListenerService() {
         synchronized(seenNotifLock) {
             val seenSet = seenNotifMessagesByKey.getOrPut(notifKey) { LinkedHashSet() }
             fun markToken(token: String): Boolean {
+                // Never suppress repeated OS redaction placeholders so subsequent RCS blocks still alert cleanly
+                if (com.opensourcebhaiya.otpsync.utils.RcsLimitationNotifier.isRedactedNotificationText(token)) {
+                    return true
+                }
                 val added = seenSet.add(token)
                 if (seenSet.size > 200) {
                     val it = seenSet.iterator()
@@ -517,7 +521,8 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     )
                     handleExtractedOtp(extractedOtp, resolvedSender, finalAccountName, packageName, capturedFullText, nowMs, extractedVia)
                 } else {
-                    val isRedacted = capturedFullText.contains("Sensitive notification content hidden") || capturedTitle.contains("Sensitive notification content hidden")
+                    val isRedacted = com.opensourcebhaiya.otpsync.utils.RcsLimitationNotifier.isRedactedNotificationText(capturedFullText) ||
+                        com.opensourcebhaiya.otpsync.utils.RcsLimitationNotifier.isRedactedNotificationText(capturedTitle)
                     if (isRedacted) {
                         com.opensourcebhaiya.otpsync.utils.FileLogger.log(this@OtpNotificationListenerService, "REDACTION DETECTED! OS blocked notification content (Android 15+ restricted). Pkg: $packageName")
                     }
@@ -541,7 +546,17 @@ class OtpNotificationListenerService : NotificationListenerService() {
                         )
                     )
                     if (isSmsApp && com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS) {
-                        trySmsInboxFallback(packageName, delayMs = if (isRedacted) 1000 else 500)
+                        trySmsInboxFallback(
+                            sourcePkg = packageName,
+                            delayMs = if (isRedacted) 1000 else 500,
+                            notifyRcsIfMissing = isRedacted
+                        )
+                    } else if (isRedacted) {
+                        com.opensourcebhaiya.otpsync.utils.RcsLimitationNotifier.maybeNotifyRedactedOtp(
+                            context = this@OtpNotificationListenerService,
+                            sourcePackage = packageName,
+                            sourceAppName = appName
+                        )
                     }
                 }
             } catch (t: Throwable) {
@@ -557,9 +572,25 @@ class OtpNotificationListenerService : NotificationListenerService() {
         }
     }
 
-    private fun trySmsInboxFallback(sourcePkg: String, delayMs: Long = 500) {
-        if (!com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS) return
+    private fun trySmsInboxFallback(sourcePkg: String, delayMs: Long = 500, notifyRcsIfMissing: Boolean = false) {
+        if (!com.opensourcebhaiya.otpsync.BuildConfig.SUPPORTS_DIRECT_SMS) {
+            if (notifyRcsIfMissing) {
+                com.opensourcebhaiya.otpsync.utils.RcsLimitationNotifier.maybeNotifyRedactedOtp(
+                    context = this,
+                    sourcePackage = sourcePkg,
+                    sourceAppName = resolveSourceLabel(sourcePkg)
+                )
+            }
+            return
+        }
         if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            if (notifyRcsIfMissing) {
+                com.opensourcebhaiya.otpsync.utils.RcsLimitationNotifier.maybeNotifyRedactedOtp(
+                    context = this,
+                    sourcePackage = sourcePkg,
+                    sourceAppName = resolveSourceLabel(sourcePkg)
+                )
+            }
             return
         }
         com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "Attempting SMS inbox fallback extraction for $sourcePkg (delay ${delayMs}ms)...")
@@ -569,7 +600,14 @@ class OtpNotificationListenerService : NotificationListenerService() {
             if (!extracted) {
                 // Retry after 1200ms in case telephony DB write was delayed by the OS
                 kotlinx.coroutines.delay(1200L)
-                querySmsInboxForOtp(sourcePkg)
+                val retryExtracted = querySmsInboxForOtp(sourcePkg)
+                if (!retryExtracted && notifyRcsIfMissing) {
+                    com.opensourcebhaiya.otpsync.utils.RcsLimitationNotifier.maybeNotifyRedactedOtp(
+                        context = this@OtpNotificationListenerService,
+                        sourcePackage = sourcePkg,
+                        sourceAppName = resolveSourceLabel(sourcePkg)
+                    )
+                }
             }
         }
     }

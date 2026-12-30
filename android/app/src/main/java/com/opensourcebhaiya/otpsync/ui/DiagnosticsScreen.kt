@@ -380,6 +380,27 @@ fun DiagnosticsScreen(
                         }
                     }
                 )
+                HorizontalDivider(color = Color.White.copy(alpha = 0.05f), modifier = Modifier.padding(vertical = 10.dp))
+                StatusRow(
+                    icon = Icons.Default.Notifications,
+                    label = "Test RCS Masked-OTP Alert",
+                    description = "Simulates an Android 15+ / RCS redacted notification push (${com.opensourcebhaiya.otpsync.utils.RcsLimitationNotifier.TOTAL_COMBINATIONS} variants)",
+                    statusText = "TRIGGER TEST",
+                    isGood = true,
+                    onClick = {
+                        val sent = com.opensourcebhaiya.otpsync.utils.RcsLimitationNotifier.maybeNotifyRedactedOtp(
+                            context = context,
+                            sourcePackage = "com.google.android.apps.messaging",
+                            sourceAppName = "Google Messages",
+                            ignoreCooldown = true
+                        )
+                        if (sent) {
+                            ToastManager.show(context, "RCS alert pushed! Tap notification to test highlight.", android.widget.Toast.LENGTH_SHORT)
+                        } else {
+                            ToastManager.show(context, "Grant notification permission first to see push alert.", android.widget.Toast.LENGTH_SHORT)
+                        }
+                    }
+                )
             }
 
             Spacer(modifier = Modifier.height(20.dp))
