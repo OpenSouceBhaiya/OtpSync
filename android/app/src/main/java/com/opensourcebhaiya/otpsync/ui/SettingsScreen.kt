@@ -61,7 +61,8 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     highlight: String? = null,
     onNavigateToDevices: () -> Unit,
-    onNavigateToDiagnostics: () -> Unit = {}
+    onNavigateToDiagnostics: () -> Unit = {},
+    onResetToOnboarding: () -> Unit = {}
 ) {
     val currentLang by viewModel.appLanguage.collectAsState()
     var expandedLanguageDropdown by remember { mutableStateOf(false) }
@@ -194,6 +195,7 @@ fun SettingsScreen(
 
     var showOverlayDisclosure by remember { mutableStateOf(false) }
     var showDeleteAllDialog by remember { mutableStateOf(false) }
+    var isDeletingData by remember { mutableStateOf(false) }
 
     if (showOverlayDisclosure) {
         AlertDialog(
@@ -229,19 +231,23 @@ fun SettingsScreen(
 
     if (showDeleteAllDialog) {
         AlertDialog(
-            onDismissRequest = { showDeleteAllDialog = false },
+            onDismissRequest = { if (!isDeletingData) showDeleteAllDialog = false },
             title = { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("delete_all_data_title", currentLang), fontWeight = FontWeight.Bold, color = Color(0xFFFF5252)) },
             text = { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("delete_all_data_confirm", currentLang), color = TextSecondary, style = MaterialTheme.typography.bodySmall) },
             confirmButton = {
                 Button(
+                    enabled = !isDeletingData,
                     onClick = {
-                        showDeleteAllDialog = false
+                        isDeletingData = true
                         viewModel.deleteAllUserData {
+                            isDeletingData = false
+                            showDeleteAllDialog = false
                             com.opensourcebhaiya.otpsync.utils.ToastManager.show(
                                 context,
                                 com.opensourcebhaiya.otpsync.data.AppStrings.get("data_deleted_toast", currentLang),
                                 android.widget.Toast.LENGTH_LONG
                             )
+                            onResetToOnboarding()
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))
@@ -250,7 +256,7 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteAllDialog = false }) {
+                TextButton(enabled = !isDeletingData, onClick = { showDeleteAllDialog = false }) {
                     Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("cancel_btn", currentLang), color = TextSecondary)
                 }
             },

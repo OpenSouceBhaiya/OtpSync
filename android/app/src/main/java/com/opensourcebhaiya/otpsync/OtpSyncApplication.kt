@@ -19,7 +19,7 @@ class OtpSyncApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        installRootCrashHandler()
+        installRootCrashHandler(applicationContext)
         // Pre-warm EncryptedSharedPreferences, Firebase Auth, and HTTP/2 pool asynchronously on app start
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob()).launch {
             var sampleUuid: String? = null
@@ -34,11 +34,24 @@ class OtpSyncApplication : Application() {
         }
     }
 
-    private fun installRootCrashHandler() {
-        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
-        // Guard against double-wrapping if already installed
-        if (defaultHandler is RootCrashHandler) return
-        Thread.setDefaultUncaughtExceptionHandler(RootCrashHandler(applicationContext, defaultHandler))
+    companion object {
+        fun getDiagnosticDeviceId(context: Context): String {
+            return try {
+                android.provider.Settings.Secure.getString(
+                    context.contentResolver,
+                    android.provider.Settings.Secure.ANDROID_ID
+                )?.takeIf { it.isNotBlank() } ?: "unknown"
+            } catch (_: Throwable) {
+                "unknown"
+            }
+        }
+
+        fun installRootCrashHandler(context: Context) {
+            val appContext = context.applicationContext ?: context
+            val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+            if (defaultHandler is RootCrashHandler) return
+            Thread.setDefaultUncaughtExceptionHandler(RootCrashHandler(appContext, defaultHandler))
+        }
     }
 
     private class RootCrashHandler(
@@ -49,18 +62,24 @@ class OtpSyncApplication : Application() {
             try {
                 val sw = java.io.StringWriter()
                 throwable.printStackTrace(java.io.PrintWriter(sw))
-                val stackTrace = sw.toString()
+                val deviceId = getDiagnosticDeviceId(appContext)
+                val header = "App: OTP Sync v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE} / ${BuildConfig.FLAVOR})\n" +
+                    "Device ID: $deviceId\n" +
+                    "Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE} / API ${android.os.Build.VERSION.SDK_INT})\n" +
+                    "Thread: ${thread.name}\n\n"
+                val stackTrace = header + sw.toString()
 
                 val crashPrefs = appContext.getSharedPreferences("crash_logs", Context.MODE_PRIVATE)
                 crashPrefs.edit()
                     .putString("last_crash", stackTrace)
+                    .putString("last_crash_device_id", deviceId)
                     .putLong("last_crash_time", System.currentTimeMillis())
                     .commit()
 
                 FileLogger.logErrorSync(
                     appContext,
                     "FATAL_CRASH",
-                    "Uncaught exception on thread ${thread.name}",
+                    "Uncaught exception on thread ${thread.name} (deviceId=$deviceId)",
                     throwable
                 )
             } catch (e: Throwable) {

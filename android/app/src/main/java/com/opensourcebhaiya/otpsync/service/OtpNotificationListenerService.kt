@@ -185,11 +185,23 @@ class OtpNotificationListenerService : NotificationListenerService() {
             "com.android.packageinstaller", applicationContext.packageName)
         if (packageName in systemPackages) return
 
-        // Ignore ongoing background service / progress notifications AND OS group-summary cards (real OTPs arrive on child items)
+        // Ignore ongoing background service, media playback (e.g. Chrome video/audio), progress, & group-summary cards
         val notification = sbn.notification ?: return
         val extras = notification.extras ?: return
+        val template = extras.getString("android.template") ?: ""
+        val isMediaPlayback = notification.category == Notification.CATEGORY_TRANSPORT ||
+            extras.containsKey(Notification.EXTRA_MEDIA_SESSION) ||
+            template.contains("MediaStyle", ignoreCase = true)
+        val isIgnoredCategory = notification.category in setOf(
+            Notification.CATEGORY_PROGRESS,
+            Notification.CATEGORY_CALL,
+            Notification.CATEGORY_NAVIGATION,
+            Notification.CATEGORY_SYSTEM,
+            Notification.CATEGORY_STATUS,
+            Notification.CATEGORY_ALARM
+        )
         val isOngoingOrProgress = (notification.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_GROUP_SUMMARY)) != 0 ||
-            notification.category == Notification.CATEGORY_PROGRESS
+            isMediaPlayback || isIgnoredCategory
         if (isOngoingOrProgress) return
 
         // Ignore file transfer, screenshot, cloud sync, camera, dialer, clock, and media apps that never contain authentic OTPs

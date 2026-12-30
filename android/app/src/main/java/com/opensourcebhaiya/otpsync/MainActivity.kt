@@ -103,6 +103,8 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Ensure root crash handler remains outermost even if an SDK replaced it
+        OtpSyncApplication.installRootCrashHandler(applicationContext)
         // Install the splash screen before super.onCreate()
         installSplashScreen()
         enableEdgeToEdge(
@@ -223,8 +225,9 @@ class MainActivity : FragmentActivity() {
                                                 legacyToastMessage = ""
                                             )
 
-                                            val subject = "Crash Report: OTP Sync Android"
-                                            val body = "Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})\n\nCrash Log:\n$lastCrash"
+                                            val deviceId = OtpSyncApplication.getDiagnosticDeviceId(context)
+                                            val subject = "Crash Report: OTP Sync Android v${BuildConfig.VERSION_NAME}"
+                                            val body = "Device ID: $deviceId\nDevice: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})\n\nCrash Log:\n$lastCrash"
                                             val uriText = "mailto:bug-report@opensourcebhaiya.com?" +
                                                 "subject=" + android.net.Uri.encode(subject) +
                                                 "&body=" + android.net.Uri.encode(body)
@@ -580,8 +583,9 @@ class MainActivity : FragmentActivity() {
                         clipboard?.setPrimaryClip(ClipData.newPlainText("Crash Log", boundedCrash))
                     } catch (_: Throwable) {}
 
-                    val subject = "Crash Report: OTP Sync Android"
-                    val body = "Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})\n\nCrash Log:\n$boundedCrash"
+                    val deviceId = OtpSyncApplication.getDiagnosticDeviceId(this)
+                    val subject = "Crash Report: OTP Sync Android v${BuildConfig.VERSION_NAME}"
+                    val body = "Device ID: $deviceId\nDevice: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})\n\nCrash Log:\n$boundedCrash"
                     val uriText = "mailto:bug-report@opensourcebhaiya.com?" +
                         "subject=" + android.net.Uri.encode(subject) +
                         "&body=" + android.net.Uri.encode(body)

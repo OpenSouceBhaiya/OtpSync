@@ -397,6 +397,12 @@ fun AppNavigation(
                     },
                     onNavigateToDiagnostics = {
                         navController.navigate("diagnostics")
+                    },
+                    onResetToOnboarding = {
+                        navController.navigate("onboarding") {
+                            popUpTo(0) { inclusive = true }
+                            launchSingleTop = true
+                        }
                     }
                 )
             }

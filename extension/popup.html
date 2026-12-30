@@ -25,14 +25,13 @@
             height: 28px;
             display: block;
         }
-        /* Static Noto SVG shown by default (matches animated Noto GIF identically) */
+        /* Static frame matches frame 0 & final frame of wave_anim.gif identically */
         .wave-static {
             width: 28px;
             height: 28px;
             display: block;
-            transition: opacity 0.25s ease-in-out;
         }
-        /* Animated GIF overlaid, shown only during wave playback */
+        /* Animated GIF overlaid cleanly on instant swap */
         .wave-animated {
             position: absolute;
             top: 0; left: 0;
@@ -40,7 +39,6 @@
             height: 28px;
             opacity: 0;
             pointer-events: none;
-            transition: opacity 0.25s ease-in-out;
         }
         .wave-animated.playing {
             opacity: 1;
@@ -135,8 +133,8 @@
             <!-- Greeting with animated wave hand -->
             <div id="greeting-text" class="popup-greeting" style="display: flex; justify-content: center; align-items: center; width: 100%;">
                 <span class="wave-emoji-wrap" id="wave-btn" title="Click to wave!">
-                    <!-- Static Noto SVG matches animated Noto GIF seamlessly -->
-                    <img id="wave-static" class="wave-img wave-static" src="wave_static.svg" alt="👋" width="28" height="28">
+                    <!-- Exact Frame-0 static PNG matches animated Noto GIF seamlessly -->
+                    <img id="wave-static" class="wave-img wave-static" src="wave_static.png" alt="👋" width="28" height="28">
                     <!-- Animated GIF shown only when waving -->
                     <img id="wave-animated" class="wave-animated" alt="👋" width="28" height="28">
                 </span>
@@ -239,7 +237,7 @@
         </div>
         
         <div class="footer-credit">
-            <span data-i18n="ext_made_by_prefix">Made with ❤️ by</span> <a href="https://www.opensourcebhaiya.com/" target="_blank" rel="noopener noreferrer" style="color: inherit; text-decoration: none; font-weight: 600;">OpenSourceBhaiya</a>
+            <span data-i18n="ext_made_by_prefix">Made with ❤️ by</span> <a href="https://www.opensourcebhaiya.com/" target="_blank" rel="noopener noreferrer">OpenSourceBhaiya</a>
         </div>
         
         <!-- Custom Confirm Modal -->

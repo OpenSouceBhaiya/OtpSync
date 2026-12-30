@@ -136,20 +136,20 @@ fun HomeScreen(
         }
     }
     
-    // ─── In-App Update Check ──────────────────────────────────────────────────
-    var showUpdateDialog by remember { mutableStateOf(false) }
-    var updateApkUrl by remember { mutableStateOf("") }
-    var latestVersion by remember { mutableStateOf("") }
-    
+    // ─── In-App Update Check (Semantic Version + Play Store vs Direct APK Routing) ───
+    var activeUpdatePrompt by remember { mutableStateOf<com.opensourcebhaiya.otpsync.utils.UpdatePromptInfo?>(null) }
+
     LaunchedEffect(Unit) {
-        if (com.opensourcebhaiya.otpsync.BuildConfig.FLAVOR == "playstore") return@LaunchedEffect
-        // Only check once per session, delay slightly so UI renders first
-        kotlinx.coroutines.delay(3000)
+        // Delay slightly so Home UI renders cleanly first
+        kotlinx.coroutines.delay(2500)
         try {
             val json = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val conn = (java.net.URL("https://raw.githubusercontent.com/OpenSouceBhaiya/OtpSync/main/version.json").openConnection() as java.net.HttpURLConnection).apply {
-                    connectTimeout = 4000
-                    readTimeout = 4000
+                val url = "https://raw.githubusercontent.com/OpenSouceBhaiya/OtpSync/main/version.json?ts=${System.currentTimeMillis() / 60_000L}"
+                val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 4500
+                    readTimeout = 4500
+                    useCaches = false
+                    setRequestProperty("Cache-Control", "no-cache")
                     requestMethod = "GET"
                 }
                 try {
@@ -158,24 +158,20 @@ fun HomeScreen(
                     conn.disconnect()
                 }
             }
-            val versionMatch = Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(json)
-            val apkUrlMatch = Regex("\"apkUrl\"\\s*:\\s*\"([^\"]+)\"").find(json)
-            val remoteVersion = versionMatch?.groupValues?.get(1) ?: ""
-            val apkUrl = apkUrlMatch?.groupValues?.get(1) ?: ""
-            val currentVersion = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0"
-            if (remoteVersion.isNotEmpty() && remoteVersion != currentVersion && apkUrl.isNotEmpty()) {
-                latestVersion = remoteVersion
-                updateApkUrl = apkUrl
-                showUpdateDialog = true
-            }
-        } catch (e: Exception) {
-            // Silent — network not available, or file not found
+            activeUpdatePrompt = com.opensourcebhaiya.otpsync.utils.UpdateChecker.checkForUpdate(context, json)
+        } catch (_: Exception) {
+            // Silent — network unavailable or endpoint unreachable
         }
     }
-    
-    if (showUpdateDialog) {
+
+    activeUpdatePrompt?.let { prompt ->
         AlertDialog(
-            onDismissRequest = { showUpdateDialog = false },
+            onDismissRequest = {
+                if (!prompt.isMandatory) {
+                    com.opensourcebhaiya.otpsync.utils.UpdateChecker.markUpdateDismissed(context, prompt.versionName)
+                    activeUpdatePrompt = null
+                }
+            },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = Color(0xFFE2C4FF), modifier = Modifier.size(28.dp))
@@ -186,36 +182,30 @@ fun HomeScreen(
             text = {
                 Column {
                     Text(
-                        String.format(com.opensourcebhaiya.otpsync.data.AppStrings.get("update_out_fmt", currentLang), latestVersion),
+                        String.format(com.opensourcebhaiya.otpsync.data.AppStrings.get("update_out_fmt", currentLang), prompt.versionName),
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFE2C4FF)
                     )
                     Spacer(modifier = Modifier.height(8.dp))
+                    val bodyText = if (prompt.releaseNotes.isNotBlank()) {
+                        prompt.releaseNotes
+                    } else {
+                        com.opensourcebhaiya.otpsync.data.AppStrings.get("update_desc", currentLang)
+                    }
                     Text(
-                        com.opensourcebhaiya.otpsync.data.AppStrings.get("update_desc", currentLang),
-                        color = Color.LightGray
+                        bodyText,
+                        color = Color.LightGray,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp
                     )
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        showUpdateDialog = false
-                        try {
-                            val parsed = android.net.Uri.parse(updateApkUrl)
-                            val host = (parsed.host ?: "").lowercase()
-                            val allowedHosts = setOf(
-                                "cfdwwcky9ol3hjoe.public.blob.vercel-storage.com",
-                                "github.com",
-                                "www.opensourcebhaiya.com",
-                                "opensourcebhaiya.com"
-                            )
-                            if (parsed.scheme?.lowercase() == "https" && host in allowedHosts) {
-                                val intent = Intent(Intent.ACTION_VIEW, parsed)
-                                context.startActivity(intent)
-                            }
-                        } catch (e: Exception) {
-                            android.util.Log.e("HomeScreen", "Failed to open update URL", e)
+                        com.opensourcebhaiya.otpsync.utils.UpdateChecker.launchUpdateTarget(context, prompt)
+                        if (!prompt.isMandatory) {
+                            activeUpdatePrompt = null
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE2C4FF))
@@ -223,11 +213,16 @@ fun HomeScreen(
                     Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("update_now", currentLang), color = Color.Black, fontWeight = FontWeight.Bold)
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showUpdateDialog = false }) {
-                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("later_btn", currentLang), color = Color.LightGray)
+            dismissButton = if (!prompt.isMandatory) {
+                {
+                    TextButton(onClick = {
+                        com.opensourcebhaiya.otpsync.utils.UpdateChecker.markUpdateDismissed(context, prompt.versionName)
+                        activeUpdatePrompt = null
+                    }) {
+                        Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("later_btn", currentLang), color = Color.LightGray)
+                    }
                 }
-            },
+            } else null,
             containerColor = Color(0xFF1E1926)
         )
     }

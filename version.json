@@ -1,5 +1,11 @@
 {
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "versionCode": 5,
+  "minSupportedVersionCode": 1,
+  "forceUpdate": false,
+  "playVersion": "1.0.0",
+  "playVersionCode": 4,
   "apkUrl": "https://cfdwwcky9ol3hjoe.public.blob.vercel-storage.com/OTPSync.apk",
-  "releaseNotes": "OTP Sync v1.0 — Initial release. Supports Gmail, SMS, WhatsApp and all notification-based OTPs. PC sync via Chrome Extension."
+  "playUrl": "https://play.google.com/store/apps/details?id=com.opensourcebhaiya.otpsync",
+  "releaseNotes": "OTP Sync v1.0.1:\n• Fixed false OTP matches on IARC rating & Play Console emails\n• Upgraded 19-language OTP & timer extraction engine\n• Filtered Chrome media player notification spam\n• Root crash reporter includes Device ID & version info\n• Smart semantic update check & Play/Direct APK routing"
 }

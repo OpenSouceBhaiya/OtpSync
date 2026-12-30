@@ -152,6 +152,8 @@ fun OnboardingScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(DarkBackground)
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -309,10 +311,15 @@ fun OnboardingScreen(
                                 showError = false
                             }
                         )
+                        var isSmsPermissionGranted by androidx.compose.runtime.remember {
+                            androidx.compose.runtime.mutableStateOf(false)
+                        }
                         val smsPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
                             contract = androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
-                            onResult = { permissions ->
-                                // Optional logic here if needed when granted
+                            onResult = { _ ->
+                                val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECEIVE_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                isSmsPermissionGranted = granted
+                                showError = false
                             }
                         )
                         val isSmsDeclaredInManifest = androidx.compose.runtime.remember {
@@ -326,10 +333,10 @@ fun OnboardingScreen(
                                 }
                             }
                         }
-                        var isSmsPermissionGranted by androidx.compose.runtime.remember { 
-                            androidx.compose.runtime.mutableStateOf(
-                                if (isSmsDeclaredInManifest) androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECEIVE_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED else true
-                            )
+                        androidx.compose.runtime.LaunchedEffect(isSmsDeclaredInManifest) {
+                            isSmsPermissionGranted = if (isSmsDeclaredInManifest) {
+                                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECEIVE_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                            } else true
                         }
 
                         // Recheck permissions when returning to app

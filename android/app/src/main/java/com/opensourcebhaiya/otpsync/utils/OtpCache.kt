@@ -189,5 +189,12 @@ object OtpCache {
     @Synchronized
     fun clearForTesting() {
         recentOtps.clear()
+        handledSmsContents.clear()
+    }
+
+    @Synchronized
+    fun clearAll() {
+        recentOtps.clear()
+        handledSmsContents.clear()
     }
 }

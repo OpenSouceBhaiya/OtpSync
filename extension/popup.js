@@ -34,34 +34,50 @@ function timeAgo(ts) {
 }
 
 // ─── Wave Emoji Animation ────────────────────────────────────────────────────
-// Local bundled Noto Animated Emoji: waving hand 👋 (matches wave_static.svg identically)
+// Local bundled Noto Animated Emoji: waving hand 👋 (wave_static.png is exact frame 0)
 const WAVE_GIF_URL = 'wave_anim.gif';
-// Duration of the wave GIF (Noto wave hand ≈ 2s loop, we show it for one cycle)
-const WAVE_DURATION_MS = 2000;
+// Exact 1-cycle duration of wave_anim.gif (46 frames x 30ms = 1380ms) so animation stops at the exact start/rest frame
+const WAVE_DURATION_MS = 1380;
 
 let waveTimeout = null;
+let wavePlayGen = 0;
 
 function playWave() {
     const staticEl = document.getElementById('wave-static');
     const animEl = document.getElementById('wave-animated');
     if (!staticEl || !animEl) return;
 
-    // Reload GIF frame cleanly on replay so every click/greet waves from frame 0
-    animEl.src = '';
-    animEl.src = WAVE_GIF_URL;
+    const myGen = ++wavePlayGen;
+    if (waveTimeout) {
+        clearTimeout(waveTimeout);
+        waveTimeout = null;
+    }
 
-    // Show animated, hide static
-    staticEl.style.opacity = '0';
-    animEl.classList.add('playing');
+    const startTimer = () => {
+        if (myGen !== wavePlayGen) return;
+        animEl.onload = null;
+        animEl.classList.add('playing');
+        staticEl.style.opacity = '0';
+        waveTimeout = setTimeout(() => {
+            if (myGen !== wavePlayGen) return;
+            animEl.classList.remove('playing');
+            staticEl.style.opacity = '1';
+            waveTimeout = null;
+        }, WAVE_DURATION_MS);
+    };
 
-    // Clear any previous timer
-    if (waveTimeout) clearTimeout(waveTimeout);
-
-    // After one cycle, hide animated and show static again
-    waveTimeout = setTimeout(() => {
-        animEl.classList.remove('playing');
-        staticEl.style.opacity = '1';
-    }, WAVE_DURATION_MS);
+    animEl.classList.remove('playing');
+    staticEl.style.opacity = '1';
+    animEl.onload = startTimer;
+    // Cache-bust only query? Local chrome-extension URLs replay from frame 0 when reassigned cleanly after blanking.
+    animEl.removeAttribute('src');
+    requestAnimationFrame(() => {
+        if (myGen !== wavePlayGen) return;
+        animEl.src = WAVE_GIF_URL;
+        if (animEl.complete && animEl.naturalWidth > 0) {
+            startTimer();
+        }
+    });
 }
 
 // ─── Time Greeting ────────────────────────────────────────────────────────
