@@ -147,6 +147,8 @@ def main() -> int:
     parser.add_argument("--track", default="internal", choices=["internal", "alpha", "beta", "production"])
     parser.add_argument("--status", default="draft", choices=["completed", "draft", "inProgress", "halted"])
     parser.add_argument("--release-name", default="1.0.0")
+    parser.add_argument("--notes", default="", help="Optional What's new release notes text")
+    parser.add_argument("--notes-lang", default="en-IN", help="BCP-47 locale for --notes (default: en-IN)")
     parser.add_argument("--upload", action="store_true", help="Upload AAB and assign track")
     args = parser.parse_args()
 
@@ -171,7 +173,11 @@ def main() -> int:
         return 0
 
     try:
-        notes = fetch_existing_release_notes(token, args.package, edit_id, args.track)
+        notes = (
+            [{"language": args.notes_lang, "text": args.notes.strip()}]
+            if args.notes.strip()
+            else fetch_existing_release_notes(token, args.package, edit_id, args.track)
+        )
         bundle_info = upload_bundle(token, args.package, edit_id, args.aab)
         ver_code = int(bundle_info["versionCode"])
         print(f"Uploaded {args.aab.name} -> versionCode={ver_code}")

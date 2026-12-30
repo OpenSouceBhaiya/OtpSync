@@ -578,11 +578,11 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Known OS Limitation (Android 15+ & RCS Business Messages) Card
+            // Compatibility & RCS Privacy Tip Card
             val highlightRcsState by viewModel.highlightRcsLimitation.collectAsState()
             val isRcsHighlighted = highlightRcsState || (highlight == "rcs_limitation")
             val rcsHighlightBg by animateColorAsState(
-                targetValue = if (isRcsHighlighted) Color(0xFF3E2914) else Color(0xFF171422),
+                targetValue = if (isRcsHighlighted) Color(0xFF2B2246) else Color(0xFF171422),
                 animationSpec = tween(durationMillis = 700),
                 label = "rcs_highlight_bg"
             )
@@ -613,16 +613,16 @@ fun SettingsScreen(
                     .background(rcsHighlightBg)
                     .border(
                         width = if (isRcsHighlighted) 1.5.dp else 1.dp,
-                        color = if (isRcsHighlighted) Color(0xFFF59E0B) else Color(0xFFF59E0B).copy(alpha = 0.28f),
+                        color = if (isRcsHighlighted) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.08f),
                         shape = RoundedCornerShape(14.dp)
                     )
                     .padding(16.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Default.Warning,
+                        imageVector = Icons.Default.Info,
                         contentDescription = null,
-                        tint = Color(0xFFF59E0B),
+                        tint = Color(0xFFFBBF24),
                         modifier = Modifier.size(22.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
@@ -636,88 +636,51 @@ fun SettingsScreen(
                         Text(
                             text = com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_subtitle", currentLang),
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFFBBF24)
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
                         )
                     }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
-
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF451A03))
-                        .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_badge", currentLang),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFFDE68A),
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_desc", currentLang),
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
-                    lineHeight = 18.sp
+                    lineHeight = 19.sp
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_steps_label", currentLang),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFFFBBF24),
-                    letterSpacing = 0.8.sp
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-
-                val stepData = listOf(
-                    Triple(
-                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step1_label", currentLang),
-                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step1_text", currentLang),
-                        Color(0xFF60A5FA)
-                    ),
-                    Triple(
-                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step2_label", currentLang),
-                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step2_text", currentLang),
-                        Color(0xFF818CF8)
-                    ),
-                    Triple(
-                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step3_label", currentLang),
-                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step3_text", currentLang),
-                        Color(0xFF34D399)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF1E1B2E))
+                        .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val steps = listOf(
+                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step1_label", currentLang) to com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step1_text", currentLang),
+                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step2_label", currentLang) to com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step2_text", currentLang),
+                        com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step3_label", currentLang) to com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_step3_text", currentLang)
                     )
-                )
-                stepData.forEach { (stepLabel, stepText, accent) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 3.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF1E1B2E))
-                            .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stepLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = accent,
-                            modifier = Modifier.widthIn(min = 52.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stepText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.Medium
-                        )
+                    steps.forEach { (num, stepText) ->
+                        Row(verticalAlignment = Alignment.Top) {
+                            Text(
+                                text = num,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFE2C4FF),
+                                modifier = Modifier.width(20.dp)
+                            )
+                            Text(
+                                text = stepText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary,
+                                lineHeight = 17.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
 
@@ -739,13 +702,13 @@ fun SettingsScreen(
                         },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.4f)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                     ) {
                         Text(
                             text = com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_open_messages_btn", currentLang),
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFFFDE68A),
+                            color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
@@ -768,13 +731,13 @@ fun SettingsScreen(
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                         ) {
                             Text(
                                 text = com.opensourcebhaiya.otpsync.data.AppStrings.get("os_limitation_notif_settings_btn", currentLang),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = TextPrimary,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
                             )

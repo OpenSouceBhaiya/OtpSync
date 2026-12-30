@@ -46,43 +46,43 @@ object RcsLimitationNotifier {
     )
 
     private val TITLES = listOf(
-        "RCS / Android 15+ hid an OTP",
-        "OTP masked by Android privacy shield",
-        "%s code was hidden by OS",
-        "Action tip: Masked OTP detected",
-        "Android hid a sensitive verification code",
-        "Why an OTP couldn't be read",
-        "%s OTP protection blocked sync",
-        "Tap to fix hidden RCS OTPs",
-        "RCS privacy filter concealed a code",
-        "OS blocked preview for an OTP alert"
+        "Android privacy hid one of your codes",
+        "Quick tip: One OTP preview was hidden",
+        "%s kept a verification code private",
+        "Missed an OTP from a major service?",
+        "Why this OTP stayed hidden",
+        "System privacy blocked one code",
+        "%s hid a sensitive code preview",
+        "Heads-up: RCS/Android hid a code",
+        "One code couldn't be read automatically",
+        "Optional 30-sec tip for hidden OTPs"
     )
 
     private val CAUSES = listOf(
-        "Android 15+ marked this %s alert as sensitive and masked its text before OTP Sync could read it.",
-        "A message in %s arrived via RCS/protected alert and its OTP content was hidden by Android.",
-        "%s replaced the incoming message preview with \"Sensitive notification content hidden\".",
-        "Because RCS skips standard carrier SMS, Android's privacy filter hid the incoming code.",
-        "Your system's sensitive-notification shield concealed an incoming %s verification message.",
-        "OTP Sync spotted a masked %s alert that bypassed direct SMS auto-read.",
-        "Android redacted the text inside this %s notification for third-party listeners.",
-        "This %s alert arrived masked or over RCS, preventing instant OTP capture."
+        "Most OTPs sync fine, but %s masked this alert as private under Android security rules.",
+        "For extra security, Android or RCS chats hid this verification preview in %s.",
+        "This wasn't an OTP Sync issue — %s locked the code preview at the system level.",
+        "Some big services (like Google or Microsoft) send RCS codes that Android keeps private in %s.",
+        "Your phone protected a sensitive %s notification so companion apps couldn't see the code.",
+        "Around 90%+ of OTPs sync normally, while this %s message was shielded by Android privacy.",
+        "Android hid the code inside this %s alert to protect sensitive messages.",
+        "This verification message in %s was masked before OTP Sync could read it."
     )
 
     private val DIRECT_SMS_CTAS = listOf(
-        "Tap to view the 30-second RCS chats workaround in Settings.",
-        "Open Settings to toggle off RCS chats for instant SMS sync.",
-        "Tap here for 3 quick steps to restore direct SMS auto-read.",
-        "See the Known OS Limitation guide in Settings to fix this permanently.",
-        "Tap to switch back to standard SMS OTPs for 100% instant sync."
+        "Tap for an easy 3-step tip if you want every code to sync.",
+        "Everything else stays fine — tap here to see our quick RCS tip.",
+        "Tap to view the simple 30-second fix inside OTP Sync Settings.",
+        "Want 100% auto-read? Tap to see the optional RCS chats tip.",
+        "Tap here to open Settings and review the quick SMS fallback tip."
     )
 
     private val PLAY_STORE_CTAS = listOf(
-        "Tap to see how disabling Enhanced notifications unmasks OTPs.",
-        "Open Settings for the 30-second Android 15+ notification workaround.",
-        "Tap here to view the Known OS Limitation steps in Settings.",
-        "Open Settings to learn how to unmask future verification alerts.",
-        "Tap for quick Android notification & RCS troubleshooting steps."
+        "Tap for a quick tip on unmasking future codes in Settings.",
+        "Everything else stays fine — tap here for the 30-second Android tip.",
+        "Tap to open Settings and view the easy privacy workaround.",
+        "Want fewer missed codes? Tap to see the Enhanced notifications tip.",
+        "Tap here for quick steps so Android stops hiding code previews."
     )
 
     val TOTAL_COMBINATIONS: Int
