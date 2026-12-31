@@ -857,17 +857,17 @@ class OtpNotificationListenerService : NotificationListenerService() {
 
         // Start Firebase cloud broadcast IMMEDIATELY in parallel with clipboard delivery!
         val cleanChannel = com.opensourcebhaiya.otpsync.utils.OtpCache.resolveChannel(packageName, finalAccountName)
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        val wakeLock = try {
+            powerManager?.newWakeLock(
+                android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                "OtpSync:NotifListener"
+            )?.apply {
+                setReferenceCounted(false)
+                acquire(15_000L)
+            }
+        } catch (_: Exception) { null }
         scope.launch(Dispatchers.IO) {
-            val powerManager = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-            val wakeLock = try {
-                powerManager?.newWakeLock(
-                    android.os.PowerManager.PARTIAL_WAKE_LOCK,
-                    "OtpSync:NotifListener"
-                )?.apply {
-                    setReferenceCounted(false)
-                    acquire(15_000L)
-                }
-            } catch (_: Exception) { null }
             try {
                 val firebaseManager = (applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
                     ?: com.opensourcebhaiya.otpsync.data.FirebaseManager()

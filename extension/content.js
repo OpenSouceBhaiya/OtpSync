@@ -24,6 +24,7 @@ let clickDismissTimer = null;
 let isDismissing = false;
 let snapGen = 0;
 let suppressStorageDismissUntil = 0;
+let currentToastOtp = '';
 
 function checkAndDisplayPendingToast() {
     if (!IS_TOP_FRAME || document.hidden) return; // Never render on iframes or hidden/background tabs
@@ -109,7 +110,7 @@ window.addEventListener('pagehide', () => {
 
         if (request.action === "update_toast_channels") {
             const toast = document.getElementById('otpsync-toast');
-            if (toast && toast.dataset.otp === request.otp && !isDismissing) {
+            if (toast && currentToastOtp === request.otp && !isDismissing) {
                 const displaySender = request.sender && request.sender.length > 25 ? request.sender.substring(0, 23) + '…' : (request.sender || 'OTP Sync');
                 const senderNode = toast.querySelector('.mailsync-toast-sender');
                 const fromPrefix = toast.dataset.fromLabel || 'from';
@@ -163,9 +164,11 @@ function dismissToast(withAnimation = true) {
 
     if (withAnimation && !isDismissing && !document.hidden) {
         isDismissing = true;
+        currentToastOtp = '';
         snapThanos(existing);
     } else {
         snapGen++;
+        currentToastOtp = '';
         existing.remove();
         isDismissing = false;
     }
@@ -208,7 +211,7 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
             toast.remove();
             toast = null;
             isDismissing = false;
-        } else if (toast.dataset.otp === otp && !isDuplicate && (channels || toast.dataset.showUntil === String(showUntil))) {
+        } else if (currentToastOtp === otp && !isDuplicate && (channels || toast.dataset.showUntil === String(showUntil))) {
             // Update burst channels & extended timeout cleanly in-place without flashing/re-sliding
             const senderNode = toast.querySelector('.mailsync-toast-sender');
             if (senderNode && toastSender) senderNode.textContent = toastSender;
@@ -249,7 +252,7 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
 
     toast = document.createElement('div');
     toast.id = 'otpsync-toast';
-    toast.dataset.otp = otp;
+    currentToastOtp = otp;
     toast.dataset.fromLabel = fromPrefix;
     if (isDuplicate) toast.dataset.duplicate = 'true';
     toast.dataset.showUntil = showUntil.toString();
@@ -283,7 +286,6 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
     contentBox.appendChild(senderNode);
     toast.appendChild(iconBox);
     toast.appendChild(contentBox);
-    if (senderNode) senderNode.textContent = toastSender;
 
     const mount = () => {
         const container = document.body || document.documentElement;
@@ -299,9 +301,7 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
 
     toast.addEventListener('click', () => {
         suppressStorageDismissUntil = Date.now() + 2500;
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(otp).catch(() => {});
-        } else {
+        const legacyCopy = () => {
             try {
                 const prevFocus = document.activeElement;
                 const textArea = document.createElement("textarea");
@@ -315,6 +315,11 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
                 document.body.removeChild(textArea);
                 if (prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
             } catch (_) {}
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(otp).catch(legacyCopy);
+        } else {
+            legacyCopy();
         }
         const titleEl = toast.querySelector('.mailsync-toast-title');
         if (titleEl) titleEl.textContent = copiedBangText;

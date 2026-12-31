@@ -168,8 +168,8 @@ class FirebaseManager {
         serverTimeOffsetMs = 0L
         liveDeviceSnapshots.clear()
         deviceKeyMap.clear()
-        for ((_, listener) in liveDeviceListeners) {
-            try { devicesRef.removeEventListener(listener) } catch (_: Exception) {}
+        for ((uuid, listener) in liveDeviceListeners) {
+            try { devicesRef.child(uuid).removeEventListener(listener) } catch (_: Exception) {}
         }
         liveDeviceListeners.clear()
         for ((_, job) in activeExpiryJobs) {

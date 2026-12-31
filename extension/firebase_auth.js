@@ -8,6 +8,7 @@
 
     const hasChromeStorage = typeof chrome !== 'undefined' && Boolean(chrome.storage && chrome.storage.local);
     let inFlightAuthPromise = null;
+    let inFlightForcePromise = null;
     let memSession = null;
 
     function setMemorySession(session) {
@@ -137,7 +138,10 @@
     }
 
     async function getFirebaseAuthSession(forceRefresh = false) {
-        if (inFlightAuthPromise) {
+        if (forceRefresh && inFlightForcePromise) {
+            return inFlightForcePromise;
+        }
+        if (!forceRefresh && inFlightAuthPromise) {
             return inFlightAuthPromise;
         }
         const run = (async () => {
@@ -182,7 +186,7 @@
                         throw err;
                     }
                 }
-                if (existing && existing.uid && existing.idToken) {
+                if (existing && existing.uid && existing.idToken && !forceRefresh && now < (existing.expiresAt || 0)) {
                     return existing;
                 }
                 if (!hasChromeStorage) {
@@ -191,12 +195,18 @@
                 }
                 return await signInAnonymously();
             } finally {
-                if (inFlightAuthPromise === run) {
+                if (forceRefresh) {
+                    if (inFlightForcePromise === run) inFlightForcePromise = null;
+                } else if (inFlightAuthPromise === run) {
                     inFlightAuthPromise = null;
                 }
             }
         })();
-        inFlightAuthPromise = run;
+        if (forceRefresh) {
+            inFlightForcePromise = run;
+        } else {
+            inFlightAuthPromise = run;
+        }
         return run;
     }
 

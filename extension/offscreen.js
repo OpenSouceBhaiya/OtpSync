@@ -14,11 +14,11 @@ let sseWatchdogInterval = null;
 let bgPort = null;
 let bgPortPingInterval = null;
 
-function applySseMutation(baseObj, pathStr, data) {
+function applySseMutation(baseObj, pathStr, data, mergeLeafObject = false) {
     const cleanPath = (pathStr || '/').replace(/^\/+/, '');
     if (!cleanPath) {
         if (data === null) return null;
-        if (typeof data === 'object') return { ...data };
+        if (typeof data === 'object') return mergeLeafObject ? { ...(baseObj || {}), ...data } : { ...data };
         return baseObj;
     }
     const next = (baseObj && typeof baseObj === 'object') ? { ...baseObj } : {};
@@ -27,7 +27,9 @@ function applySseMutation(baseObj, pathStr, data) {
     if (parts.some(p => UNSAFE_KEYS.has(p))) return next;
     if (parts.length === 1) {
         if (data === null) delete next[parts[0]];
-        else next[parts[0]] = data;
+        else if (mergeLeafObject && data && typeof data === 'object' && !Array.isArray(data) && next[parts[0]] && typeof next[parts[0]] === 'object') {
+            next[parts[0]] = { ...next[parts[0]], ...data };
+        } else next[parts[0]] = data;
     } else {
         let cur = next;
         for (let i = 0; i < parts.length - 1; i++) {
@@ -38,7 +40,9 @@ function applySseMutation(baseObj, pathStr, data) {
         }
         const leaf = parts[parts.length - 1];
         if (data === null) delete cur[leaf];
-        else cur[leaf] = data;
+        else if (mergeLeafObject && data && typeof data === 'object' && !Array.isArray(data) && cur[leaf] && typeof cur[leaf] === 'object') {
+            cur[leaf] = { ...cur[leaf], ...data };
+        } else cur[leaf] = data;
     }
     return next;
 }
@@ -73,10 +77,15 @@ function startHeartbeatLoop(uuid) {
                 return;
             }
             currentIdToken = session.idToken;
+            if (latestDeviceState && latestDeviceState.status === 'terminated') {
+                return;
+            }
             const bodyObj = {
-                lastSeen: { ".sv": "timestamp" },
-                status: "active"
+                lastSeen: { ".sv": "timestamp" }
             };
+            if (!latestDeviceState || (latestDeviceState.status !== 'paused' && latestDeviceState.status !== 'error_no_accounts')) {
+                bodyObj.status = "active";
+            }
             if (markActive) {
                 bodyObj.lastActive = { ".sv": "timestamp" };
             }
@@ -409,27 +418,28 @@ function startSseStreams(uuid, authSession = null, forceReconnect = false) {
                 if (!isInitialPut && ((path === '/livePeep' && payload != null) ||
                     (path === '/' && payload && typeof payload === 'object' && payload.livePeep) ||
                     (parsed && parsed.livePeep))) {
-                    OtpSyncAuth.authFetch(deviceBaseUrl, {
-                        method: 'PATCH',
-                        timeoutMs: 4000,
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
+                    if (!latestDeviceState || latestDeviceState.status !== 'terminated') {
+                        const pongBody = {
                             livePong: { ".sv": "timestamp" },
-                            lastSeen: { ".sv": "timestamp" },
-                            status: "active"
-                        })
-                    }).catch(() => {});
+                            lastSeen: { ".sv": "timestamp" }
+                        };
+                        if (!latestDeviceState || (latestDeviceState.status !== 'paused' && latestDeviceState.status !== 'error_no_accounts')) {
+                            pongBody.status = "active";
+                        }
+                        OtpSyncAuth.authFetch(deviceBaseUrl, {
+                            method: 'PATCH',
+                            timeoutMs: 4000,
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(pongBody)
+                        }).catch(() => {});
+                    }
                 }
 
                 const prevState = latestDeviceState ? { ...latestDeviceState } : null;
                 if (eventType === 'put') {
-                    latestDeviceState = applySseMutation(latestDeviceState, path, payload);
+                    latestDeviceState = applySseMutation(latestDeviceState, path, payload, false);
                 } else if (eventType === 'patch' && payload && typeof payload === 'object') {
-                    if (path === '/') {
-                        latestDeviceState = { ...(latestDeviceState || {}), ...payload };
-                    } else {
-                        latestDeviceState = applySseMutation(latestDeviceState, path, payload);
-                    }
+                    latestDeviceState = applySseMutation(latestDeviceState, path, payload, true);
                 }
 
                 const importantKeys = ['syncEnabled', 'status', 'language', 'accountName', 'app_error', 'dateLinked'];

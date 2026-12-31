@@ -219,8 +219,8 @@ fun SettingsScreen(
     )
 
     var showOverlayDisclosure by remember { mutableStateOf(false) }
-    var showDeleteAllDialog by remember { mutableStateOf(false) }
-    var isDeletingData by remember { mutableStateOf(false) }
+    var showDeleteAllDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var isDeletingData by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 
     if (showOverlayDisclosure) {
         AlertDialog(
@@ -258,7 +258,35 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { if (!isDeletingData) showDeleteAllDialog = false },
             title = { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("delete_all_data_title", currentLang), fontWeight = FontWeight.Bold, color = Color(0xFFFF5252)) },
-            text = { Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("delete_all_data_confirm", currentLang), color = TextSecondary, style = MaterialTheme.typography.bodySmall) },
+            text = {
+                if (isDeletingData) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(36.dp),
+                            color = Color(0xFFFF5252),
+                            strokeWidth = 3.dp
+                        )
+                        Text(
+                            text = com.opensourcebhaiya.otpsync.data.AppStrings.get("deleting_data_status", currentLang),
+                            color = TextPrimary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = com.opensourcebhaiya.otpsync.data.AppStrings.get("deleting_data_sub", currentLang),
+                            color = TextSecondary,
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
+                } else {
+                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("delete_all_data_confirm", currentLang), color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                }
+            },
             confirmButton = {
                 Button(
                     enabled = !isDeletingData,
@@ -275,16 +303,31 @@ fun SettingsScreen(
                             onResetToOnboarding()
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFE53935),
+                        disabledContainerColor = Color(0xFFE53935).copy(alpha = 0.55f)
+                    )
                 ) {
-                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("delete_confirm_btn", currentLang), color = Color.White, fontWeight = FontWeight.Bold)
+                    if (isDeletingData) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("deleting_btn", currentLang), color = Color.White, fontWeight = FontWeight.Bold)
+                    } else {
+                        Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("delete_confirm_btn", currentLang), color = Color.White, fontWeight = FontWeight.Bold)
+                    }
                 }
             },
-            dismissButton = {
-                TextButton(enabled = !isDeletingData, onClick = { showDeleteAllDialog = false }) {
-                    Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("cancel_btn", currentLang), color = TextSecondary)
+            dismissButton = if (!isDeletingData) {
+                {
+                    TextButton(onClick = { showDeleteAllDialog = false }) {
+                        Text(com.opensourcebhaiya.otpsync.data.AppStrings.get("cancel_btn", currentLang), color = TextSecondary)
+                    }
                 }
-            },
+            } else null,
             containerColor = MaterialTheme.colorScheme.surface
         )
     }
@@ -718,7 +761,11 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = {
                                 try {
-                                    val notifIntent = Intent("android.settings.NOTIFICATION_SETTINGS").apply {
+                                    val notifIntent = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                        Intent(Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS)
+                                    } else {
+                                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra("android.provider.extra.APP_PACKAGE", context.packageName)
+                                    }.apply {
                                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     }
                                     context.startActivity(notifIntent)

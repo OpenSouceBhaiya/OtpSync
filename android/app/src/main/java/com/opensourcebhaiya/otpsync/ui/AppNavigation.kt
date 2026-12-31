@@ -118,22 +118,40 @@ fun AppNavigation(
                         }
                     }
                     "contact" -> {
-                        navController.navigate("settings") {
-                            popUpTo(0)
+                        if (isConfigured) {
+                            navController.navigate("settings") {
+                                popUpTo(0)
+                            }
+                            settingsViewModel.triggerHighlightContactUs()
+                        } else {
+                            navController.navigate("onboarding") {
+                                popUpTo(0)
+                            }
                         }
-                        settingsViewModel.triggerHighlightContactUs()
                     }
                     "language" -> {
-                        navController.navigate("settings") {
-                            popUpTo(0)
+                        if (isConfigured) {
+                            navController.navigate("settings") {
+                                popUpTo(0)
+                            }
+                            settingsViewModel.triggerHighlightLanguage()
+                        } else {
+                            navController.navigate("onboarding") {
+                                popUpTo(0)
+                            }
                         }
-                        settingsViewModel.triggerHighlightLanguage()
                     }
                     "rcs_limitation" -> {
-                        navController.navigate("settings") {
-                            popUpTo(0)
+                        if (isConfigured) {
+                            navController.navigate("settings") {
+                                popUpTo(0)
+                            }
+                            settingsViewModel.triggerHighlightRcsLimitation()
+                        } else {
+                            navController.navigate("onboarding") {
+                                popUpTo(0)
+                            }
                         }
-                        settingsViewModel.triggerHighlightRcsLimitation()
                     }
                     "diagnostics", "logs" -> {
                         if (com.opensourcebhaiya.otpsync.BuildConfig.SHOW_DIAGNOSTICS) {

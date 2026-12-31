@@ -392,7 +392,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // Listen for real-time messages from background
-    chrome.runtime.onMessage.addListener((message) => {
+    chrome.runtime.onMessage.addListener((message, sender) => {
+        if (!sender || sender.id !== chrome.runtime.id || sender.tab || !message || !message.action) return;
         if (message.action === "device_terminated") {
             showTerminatedView();
         } else if (message.action === "status_update" && message.statusData) {
@@ -472,7 +473,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // ─── Re-login Button ──────────────────────────────────────────────────────
     if (reloginBtn) {
         reloginBtn.addEventListener('click', async () => {
-            chrome.runtime.sendMessage({ action: "stop_listening" }).catch(() => {});
+            try { await chrome.runtime.sendMessage({ action: "stop_listening" }); } catch (_) {}
             const { appLanguage, fbAuth } = await chrome.storage.local.get(['appLanguage', 'fbAuth']);
             await chrome.storage.local.clear();
             await chrome.storage.local.set({
@@ -693,9 +694,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         async function renderQR(u, k) {
             if (!extUid) {
                 try {
-                    const authSession = await OtpSyncAuth.getFirebaseAuthSession();
+                    const authSession = await OtpSyncAuth.getFirebaseAuthSession(true);
                     extUid = authSession ? authSession.uid : '';
                 } catch (_) {}
+            }
+            if (!extUid) {
+                setTimeout(() => renderQR(u, k), 1200);
+                return;
             }
             // Get real device name (may include model like "HP EliteBook") or custom name
             let pcName = data.userName;

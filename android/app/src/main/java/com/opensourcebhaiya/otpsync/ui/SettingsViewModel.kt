@@ -741,19 +741,32 @@ class SettingsViewModel(
                     try { com.google.firebase.auth.FirebaseAuth.getInstance().signOut() } catch (_: Exception) {}
                 }
                 firebaseManager.clearAuthAndDeviceCache()
-                // Pre-mint a fresh valid anonymous UID so subsequent onboarding & QR linking work immediately
-                firebaseManager.ensureAuthUid(forceRefreshToken = true)
+                try {
+                    com.opensourcebhaiya.otpsync.AppState.permissionPromptSnoozeUntilMs = 0L
+                } catch (_: Exception) {}
+                com.opensourcebhaiya.otpsync.utils.OnboardingNotifier.cancelOnboardingReminders(context)
                 com.opensourcebhaiya.otpsync.utils.OnboardingNotifier.scheduleIdleOnboardingReminder(context)
             } finally {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                     _linkedDevices.value = emptyList()
                     _appLanguage.value = com.opensourcebhaiya.otpsync.data.AppLanguage.EN
+                    _userPhoneNumber.value = ""
+                    _revokedAccounts.value = emptySet()
+                    _systemErrors.value = emptyList()
+                    _disabledSyncAccounts.value = emptySet()
+                    _isInstantSyncEnabled.value = true
+                    _isClipboardCopyEnabled.value = true
+                    _isBackendSyncEnabled.value = false
                     _isBiometricEnabled.value = false
                     _isSyncEnabled.value = false
                     _hasSeenOnboarding.value = false
                     _isConfigured.value = false
                     _accounts.value = emptyList()
                     onComplete()
+                }
+                // Pre-mint fresh anonymous UID asynchronously after navigation so dialog never stalls
+                viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    firebaseManager.ensureAuthUid(forceRefreshToken = true)
                 }
             }
         }

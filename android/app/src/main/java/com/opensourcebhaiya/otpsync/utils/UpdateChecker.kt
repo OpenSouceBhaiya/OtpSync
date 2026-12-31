@@ -174,13 +174,23 @@ object UpdateChecker {
             val c = raw[i]
             if (c == '\\' && i + 1 < raw.length) {
                 when (val next = raw[i + 1]) {
-                    'n' -> sb.append('\n')
-                    'r' -> sb.append('\r')
-                    't' -> sb.append('\t')
-                    '"', '\\', '/' -> sb.append(next)
-                    else -> sb.append(next)
+                    'n' -> { sb.append('\n'); i += 2 }
+                    'r' -> { sb.append('\r'); i += 2 }
+                    't' -> { sb.append('\t'); i += 2 }
+                    '"', '\\', '/' -> { sb.append(next); i += 2 }
+                    'u' -> {
+                        val hex = if (i + 5 < raw.length) raw.substring(i + 2, i + 6) else ""
+                        val code = hex.toIntOrNull(16)
+                        if (code != null) {
+                            sb.append(code.toChar())
+                            i += 6
+                        } else {
+                            sb.append('u')
+                            i += 2
+                        }
+                    }
+                    else -> { sb.append(next); i += 2 }
                 }
-                i += 2
             } else {
                 sb.append(c)
                 i++

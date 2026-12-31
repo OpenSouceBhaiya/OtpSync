@@ -171,7 +171,7 @@ self.addEventListener('online', () => {
 
 // Ensure toolbar icon has NO badge text (clean icon only)
 try {
-    chrome.action.setBadgeText({ text: '' });
+    Promise.resolve(chrome.action.setBadgeText({ text: '' })).catch(() => {});
 } catch (_) {}
 
 // ─── Real-time Device Heartbeat & Status Sync ────────────────────────────────
@@ -320,6 +320,7 @@ async function injectIntoAllTabs() {
         for (const tab of tabs) {
             if (!tab || !tab.id) continue;
             try {
+                await chrome.scripting.insertCSS({ target: { tabId: tab.id, allFrames: true }, files: ["content.css"] });
                 await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["content.js"] });
             } catch (_) {}
         }
@@ -488,8 +489,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const senderFrameHost = extractHostSafe(sender.url || '');
         const frameHost = (senderFrameHost || tabHost || '').toLowerCase().substring(0, 128);
         const combinedTitle = (tabTitle || (typeof message.title === 'string' ? message.title : '')).substring(0, 100);
-        chrome.storage.local.get(['uuid', 'linked'], (data) => {
-            if (!data.uuid || !data.linked || !UUID_SAFE_REGEX.test(data.uuid)) return;
+        chrome.storage.local.get(['uuid', 'linked', 'terminated'], (data) => {
+            if (!data.uuid || !data.linked || data.terminated || !UUID_SAFE_REGEX.test(data.uuid)) return;
             sendDeviceHeartbeat(data.uuid, true, true);
             OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/pcLoginActive.json`, {
                 method: 'PUT',
@@ -512,8 +513,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             if (frameSet.size === 0) activeLoginFrames.delete(senderTab.id);
         }
         if (activeLoginFrames.size === 0) {
-            chrome.storage.local.get(['uuid', 'linked'], (data) => {
-                if (!data.uuid || !data.linked || !UUID_SAFE_REGEX.test(data.uuid)) return;
+            chrome.storage.local.get(['uuid', 'linked', 'terminated'], (data) => {
+                if (!data.uuid || !data.linked || data.terminated || !UUID_SAFE_REGEX.test(data.uuid)) return;
                 OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/pcLoginActive.json`, {
                     method: 'DELETE'
                 }).catch(() => {});
@@ -528,8 +529,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const frameHost = (senderFrameHost || tabHost || '').toLowerCase().substring(0, 128);
         const combinedTitle = (tabTitle || (typeof message.title === 'string' ? message.title : '')).substring(0, 100);
         const src = (typeof message.source === 'string' ? message.source : 'dom').substring(0, 40);
-        chrome.storage.local.get(['uuid', 'linked'], (data) => {
-            if (!data.uuid || !data.linked || !UUID_SAFE_REGEX.test(data.uuid)) return;
+        chrome.storage.local.get(['uuid', 'linked', 'terminated'], (data) => {
+            if (!data.uuid || !data.linked || data.terminated || !UUID_SAFE_REGEX.test(data.uuid)) return;
             sendDeviceHeartbeat(data.uuid, true, true);
             OtpSyncAuth.authFetch(`https://otpsync-adf52-default-rtdb.asia-southeast1.firebasedatabase.app/devices/${data.uuid}/otpIntent.json`, {
                 method: 'PUT',
@@ -883,6 +884,7 @@ async function getCachedCryptoKey(aesKeyBase64) {
 }
 
 let isFetchingOtp = false;
+const inFlightCipherSigs = new Set();
 
 async function ensureSwConfigLoaded() {
     if (cachedSwConfig) return cachedSwConfig;
@@ -929,17 +931,21 @@ async function fetchOtpImmediately(uuid, aesKeyBase64, providedCryptoKey = null,
 
     if (hasDirectPayload) {
         const sig = directOtpData.iv + directOtpData.data;
-        if (await isCipherHandledOrMark(sig, false)) {
-            await OtpSyncAuth.authFetch(otpsUrl, { method: 'DELETE', timeoutMs: 4000 }).catch(() => {});
-            return;
-        }
+        if (inFlightCipherSigs.has(sig)) return;
+        inFlightCipherSigs.add(sig);
         try {
+            if (await isCipherHandledOrMark(sig, false)) {
+                await OtpSyncAuth.authFetch(otpsUrl, { method: 'DELETE', timeoutMs: 4000 }).catch(() => {});
+                return;
+            }
             const cryptoKey = providedCryptoKey || await getCachedCryptoKey(aesKeyBase64);
             await handleEncryptedOtp(directOtpData.iv, directOtpData.data, cryptoKey);
             await isCipherHandledOrMark(sig, true);
             await OtpSyncAuth.authFetch(otpsUrl, { method: 'DELETE', timeoutMs: 5000 }).catch(() => {});
         } catch (e) {
             // Fall through silently
+        } finally {
+            inFlightCipherSigs.delete(sig);
         }
         return;
     }
@@ -961,13 +967,19 @@ async function fetchOtpImmediately(uuid, aesKeyBase64, providedCryptoKey = null,
 
         if (otpData && otpData.iv && otpData.data) {
             const sig = otpData.iv + otpData.data;
-            if (await isCipherHandledOrMark(sig, false)) {
-                await OtpSyncAuth.authFetch(otpsUrl, { method: 'DELETE', timeoutMs: 4000 }).catch(() => {});
-                return;
+            if (inFlightCipherSigs.has(sig)) return;
+            inFlightCipherSigs.add(sig);
+            try {
+                if (await isCipherHandledOrMark(sig, false)) {
+                    await OtpSyncAuth.authFetch(otpsUrl, { method: 'DELETE', timeoutMs: 4000 }).catch(() => {});
+                    return;
+                }
+                await handleEncryptedOtp(otpData.iv, otpData.data, cryptoKey);
+                await isCipherHandledOrMark(sig, true);
+                await OtpSyncAuth.authFetch(otpsUrl, { method: 'DELETE', timeoutMs: 5000 }).catch(() => {});
+            } finally {
+                inFlightCipherSigs.delete(sig);
             }
-            await handleEncryptedOtp(otpData.iv, otpData.data, cryptoKey);
-            await isCipherHandledOrMark(sig, true);
-            await OtpSyncAuth.authFetch(otpsUrl, { method: 'DELETE', timeoutMs: 5000 }).catch(() => {});
         }
     } catch(e) {
         // silent
@@ -1156,6 +1168,10 @@ async function handleEncryptedOtpSerialized(ivBase64, dataBase64, cryptoKey) {
             ? ''
             : (rawBurstChannels || latestChannel || '');
         const parsedExpiry = parts.length >= 4 ? parseInt(parts[3], 10) : NaN;
+        // Reject expired stale /otps payloads if deletion was delayed (tolerate up to 2m clock skew)
+        if (Number.isFinite(parsedExpiry) && parsedExpiry > 1_000_000_000_000 && now > parsedExpiry + 120_000) {
+            return;
+        }
         const expiresAt = Number.isFinite(parsedExpiry) ? parsedExpiry : (now + 10 * 60 * 1000);
         const toastDuration = calculateOtpDisplayDuration(otpCode, isResentDuplicate);
         const showUntil = now + toastDuration;
