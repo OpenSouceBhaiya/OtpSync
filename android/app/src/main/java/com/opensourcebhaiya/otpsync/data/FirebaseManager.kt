@@ -582,7 +582,8 @@ class FirebaseManager {
         isPhoneInteractive: Boolean = false,
         messageBody: String = "",
         burstChannels: String? = null,
-        channelLabel: String? = null
+        channelLabel: String? = null,
+        offlineDelayMs: Long = 0L
     ): List<String> {
         if (activeDeviceKeys.isEmpty()) return emptyList()
         ensureAuthUid()
@@ -613,7 +614,7 @@ class FirebaseManager {
                     try {
                         val dispatchTime = getServerNow()
                         val targetTag = if (targetsToSend.size == 1) uuid else "ALL"
-                        val encryptedData = encryptAesGcm(otpCode, sender, dispatchTime, expiresAt, keyBase64, targetTag, burstChannels, channelLabel)
+                        val encryptedData = encryptAesGcm(otpCode, sender, dispatchTime, expiresAt, keyBase64, targetTag, burstChannels, channelLabel, offlineDelayMs)
 
                         // Fast path: Direct HTTPS REST PUT (~120-250ms) avoids 2000ms cold-start WebSocket stall
                         val restSent = pushOtpViaRest(uuid, encryptedData)
@@ -889,7 +890,8 @@ class FirebaseManager {
         keyBase64: String,
         targetUuid: String = "ALL",
         burstChannels: String? = null,
-        channelLabel: String? = null
+        channelLabel: String? = null,
+        offlineDelayMs: Long = 0L
     ): Map<String, String> {
         val keyBytes = try {
             Base64.decode(keyBase64.trim(), Base64.DEFAULT)
@@ -912,6 +914,8 @@ class FirebaseManager {
         val safeBurst = burstChannels?.replace("|", "-")?.trim()?.take(100) ?: ""
         val safeChannel = channelLabel?.replace("|", "-")?.trim()?.take(40) ?: ""
         val payload = when {
+            offlineDelayMs >= com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.DELAY_REPORT_THRESHOLD_MS ->
+                "$otpCode|$safeSender|$timestamp|$expiresAt|$targetUuid|$safeBurst|$safeChannel|$offlineDelayMs"
             safeChannel.isNotEmpty() -> "$otpCode|$safeSender|$timestamp|$expiresAt|$targetUuid|$safeBurst|$safeChannel"
             safeBurst.isNotEmpty() -> "$otpCode|$safeSender|$timestamp|$expiresAt|$targetUuid|$safeBurst"
             else -> "$otpCode|$safeSender|$timestamp|$expiresAt|$targetUuid"

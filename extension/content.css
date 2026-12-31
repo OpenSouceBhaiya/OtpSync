@@ -121,5 +121,17 @@
     transition: transform 1.5s ease-out, opacity 1.5s ease-out, filter 1.5s ease-out !important;
 }
 
+.mailsync-toast-delay {
+    margin-top: 6px !important;
+    padding: 4px 8px !important;
+    border-radius: 6px !important;
+    background: rgba(245, 158, 11, 0.14) !important;
+    border: 1px solid rgba(251, 191, 36, 0.38) !important;
+    color: #FBBF24 !important;
+    font-size: 11px !important;
+    font-weight: 500 !important;
+    line-height: 1.35 !important;
+}
+
 
 

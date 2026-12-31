@@ -1015,7 +1015,18 @@ async function copyToClipboard(text, playChime = true) {
     } catch (e) { /* offscreen unavailable */ }
 }
 
-function getOtpUiLabels(langCode, sender, isDuplicate, otpCode, recopiedChannel = '') {
+function formatOfflineDelay(delayMs) {
+    if (!Number.isFinite(delayMs) || delayMs < 15000) return '';
+    const totalSecs = Math.round(delayMs / 1000);
+    if (totalSecs < 60) return `${totalSecs} sec`;
+    const mins = Math.floor(totalSecs / 60);
+    const remSecs = totalSecs % 60;
+    if (remSecs >= 15 && mins < 3) return `${mins} min ${remSecs} sec`;
+    const roundedMins = Math.max(1, Math.round(totalSecs / 60));
+    return `${roundedMins} min`;
+}
+
+function getOtpUiLabels(langCode, sender, isDuplicate, otpCode, recopiedChannel = '', offlineDelayMs = 0) {
     const lang = langCode || 'en';
     const tr = (key, fallback) => (self.I18N && typeof self.I18N.getTranslation === 'function')
         ? self.I18N.getTranslation(key, lang)
@@ -1024,6 +1035,10 @@ function getOtpUiLabels(langCode, sender, isDuplicate, otpCode, recopiedChannel 
     const recopiedFrom = recopiedChannel
         ? tr('ext_toast_recopied_from_fmt', 'Re-copied from %s').replace('%s', recopiedChannel)
         : tr('ext_toast_recopied', 'Re-copied to Clipboard');
+    const delayFormatted = formatOfflineDelay(offlineDelayMs);
+    const delayNote = delayFormatted
+        ? tr('ext_delay_offline_fmt', 'Delayed by %s due to your phone\'s internet connection').replace('%s', delayFormatted)
+        : '';
     return {
         toastTitle: isDuplicate ? tr('ext_toast_same_otp', '✓ Same OTP Re-sent') : tr('ext_toast_copied', '✓ OTP Copied'),
         toastFrom: tr('ext_toast_from', 'from'),
@@ -1033,7 +1048,8 @@ function getOtpUiLabels(langCode, sender, isDuplicate, otpCode, recopiedChannel 
         notifTitle: isDuplicate
             ? tr('ext_notif_same_otp_fmt', '✓ Same OTP: %s (Re-sent)').replace('%s', otpCode)
             : `✓ OTP: ${otpCode}`,
-        notifMessage: `${tr('ext_toast_from', 'from')} ${displaySender} · ${isDuplicate ? recopiedFrom : tr('ext_notif_copied_suffix', 'Copied to Clipboard')}`
+        notifMessage: `${tr('ext_toast_from', 'from')} ${displaySender} · ${isDuplicate ? recopiedFrom : tr('ext_notif_copied_suffix', 'Copied to Clipboard')}${delayNote ? ` · ${delayNote}` : ''}`,
+        delayNote
     };
 }
 
@@ -1173,9 +1189,10 @@ async function handleEncryptedOtpSerialized(ivBase64, dataBase64, cryptoKey) {
             return;
         }
         const expiresAt = Number.isFinite(parsedExpiry) ? parsedExpiry : (now + 10 * 60 * 1000);
-        const toastDuration = calculateOtpDisplayDuration(otpCode, isResentDuplicate);
+        const offlineDelayMs = parts.length >= 8 ? Math.max(0, parseInt(parts[7], 10) || 0) : 0;
+        const toastDuration = calculateOtpDisplayDuration(otpCode, isResentDuplicate) + (offlineDelayMs >= 15000 ? 3000 : 0);
         const showUntil = now + toastDuration;
-        const labels = getOtpUiLabels(stored.appLanguage || 'en', sender, isResentDuplicate, otpCode, isResentDuplicate ? recopiedChannel : '');
+        const labels = getOtpUiLabels(stored.appLanguage || 'en', sender, isResentDuplicate, otpCode, isResentDuplicate ? recopiedChannel : '', offlineDelayMs);
 
         // 1. Copy OTP + chime and query focused active tab truly concurrently
         copyToClipboard(otpCode, true);
@@ -1206,7 +1223,7 @@ async function handleEncryptedOtpSerialized(ivBase64, dataBase64, cryptoKey) {
         let history = Array.isArray(stored.otpHistory) ? [...stored.otpHistory] : [];
         const duplicateIndex = history.findIndex(h => h.otp === otpCode);
         if (duplicateIndex !== -1) history.splice(duplicateIndex, 1);
-        history.unshift({ otp: otpCode, sender, time: now, expiresAt: expiresAt, isDuplicate: isResentDuplicate });
+        history.unshift({ otp: otpCode, sender, time: now, expiresAt: expiresAt, isDuplicate: isResentDuplicate, delayNote: labels.delayNote || '' });
         if (history.length > 3) history.pop();
 
         const nextPendingToast = {

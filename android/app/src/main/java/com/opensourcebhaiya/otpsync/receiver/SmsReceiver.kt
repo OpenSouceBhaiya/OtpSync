@@ -194,16 +194,17 @@ class SmsReceiver : BroadcastReceiver() {
 
                     com.opensourcebhaiya.otpsync.utils.OtpCache.markSmsContentHandled(sender, fullText)
 
-                    // Start Firebase cloud push immediately at t=0ms in parallel with clipboard delivery
+                    // Start Firebase cloud push immediately at t=0ms in parallel with clipboard delivery (or queue if offline)
                     val firebaseManager = (appContext.applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
                         ?: FirebaseManager()
                     val allKeys = settingsManager.getAllLinkedDeviceKeys()
-                    if (allKeys.isNotEmpty()) {
+                    val hasInternetNow = com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.hasValidatedInternet(appContext)
+                    if (allKeys.isNotEmpty() && hasInternetNow) {
                         firebaseManager.syncLiveDeviceListeners(allKeys)
                     }
                     val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(appContext)
                     val broadcastDeferred = async(Dispatchers.IO) {
-                        if (allKeys.isEmpty()) emptyList()
+                        if (allKeys.isEmpty() || !hasInternetNow) emptyList()
                         else {
                             if (isDualArrival) kotlinx.coroutines.delay(150L)
                             firebaseManager.broadcastOtp(
@@ -232,13 +233,16 @@ class SmsReceiver : BroadcastReceiver() {
                     try {
 
                         val db = AppDatabase.getDatabase(appContext)
+                        var savedOtpId = traceId
 
                         // Local Room Database Insertion & Channel Merge (preserves SMS parsed expiry/sender if notification raced ahead)
                         AppDatabase.insertMutex.withLock {
                             val existing = db.otpDao().getOtpByCodeRecent(otpCode, System.currentTimeMillis() - 10 * 60 * 1000L)
                             if (existing == null || isResentDuplicate) {
+                                val newId = traceId
+                                savedOtpId = newId
                                 db.otpDao().insertOtp(OtpEntity(
-                                    id = UUID.randomUUID().toString(),
+                                    id = newId,
                                     code = otpCode,
                                     sender = sender,
                                     subject = sender,
@@ -246,9 +250,10 @@ class SmsReceiver : BroadcastReceiver() {
                                     receivedAt = System.currentTimeMillis(),
                                     expiresAt = validExpiry,
                                     sourcePackage = "sms",
-                                    sentToDevices = null
+                                    sentToDevices = if (allKeys.isNotEmpty() && !hasInternetNow) com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.STATUS_OFFLINE_PENDING else null
                                 ))
                             } else {
+                                savedOtpId = existing.id
                                 val existingParts = existing.account.split(" + ").map { it.trim() }.toMutableList()
                                 if ("SMS" !in existingParts) {
                                     existingParts.add("SMS")
@@ -265,11 +270,38 @@ class SmsReceiver : BroadcastReceiver() {
                             }
                         }
 
+                        var broadcastFailed = false
                         val sentDeviceUuids = try {
                             broadcastDeferred.await()
                         } catch (e: Exception) {
+                            broadcastFailed = true
                             Log.e("SmsReceiver", "Firebase broadcast failed", e)
                             emptyList()
+                        }
+
+                        val offlineNoInternet = !hasInternetNow ||
+                            !com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.hasValidatedInternet(appContext)
+                        val shouldQueueOffline = !isDualArrival &&
+                            allKeys.isNotEmpty() &&
+                            sentDeviceUuids.isEmpty() &&
+                            (offlineNoInternet || broadcastFailed) &&
+                            com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.isStillValidForDelivery(validExpiry)
+
+                        if (shouldQueueOffline) {
+                            com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.enqueue(
+                                appContext,
+                                settingsManager,
+                                com.opensourcebhaiya.otpsync.utils.PendingOfflineOtp(
+                                    otpId = savedOtpId,
+                                    code = otpCode,
+                                    sender = sender,
+                                    receivedAtMs = evalStartMs,
+                                    expiresAtMs = validExpiry,
+                                    messageBody = fullText,
+                                    channelLabel = "SMS",
+                                    burstChannels = burstChannelsStr
+                                )
+                            )
                         }
 
                         val sentDeviceNames = if (sentDeviceUuids.isNotEmpty()) {
@@ -281,10 +313,10 @@ class SmsReceiver : BroadcastReceiver() {
                         } else {
                             emptyList()
                         }
-                        val sentToDevicesString = if (sentDeviceNames.isNotEmpty()) {
-                            sentDeviceNames.joinToString(", ")
-                        } else {
-                            null
+                        val sentToDevicesString = when {
+                            sentDeviceNames.isNotEmpty() -> sentDeviceNames.joinToString(", ")
+                            shouldQueueOffline -> com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.STATUS_OFFLINE_PENDING
+                            else -> null
                         }
 
                         val finalLatency = System.currentTimeMillis() - evalStartMs
@@ -293,13 +325,15 @@ class SmsReceiver : BroadcastReceiver() {
                                 isDualArrival -> prev.copy(latencyMs = finalLatency)
                                 allKeys.isEmpty() -> prev.copy(stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.LOCAL_ONLY, routeOutcome = "No PC linked (Local Only)", latencyMs = finalLatency)
                                 sentDeviceNames.isNotEmpty() -> prev.copy(stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.DELIVERED, routeOutcome = "Sent -> ${sentDeviceNames.joinToString(", ")}", latencyMs = finalLatency)
+                                shouldQueueOffline -> prev.copy(stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.EXTRACTED, routeOutcome = "Pending PC Sync (No Internet)", reasonDetail = "Queued until internet returns before expiry", latencyMs = finalLatency)
                                 else -> prev.copy(stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.LOCAL_ONLY, routeOutcome = if (isInteractive) "Phone Active (Kept on Phone)" else "No active online PC (Local Only)", latencyMs = finalLatency)
                             }
                         }
 
                         if (sentToDevicesString != null) {
                             AppDatabase.insertMutex.withLock {
-                                val current = db.otpDao().getOtpByCodeRecent(otpCode, System.currentTimeMillis() - 10 * 60 * 1000L)
+                                val current = db.otpDao().getOtpById(savedOtpId)
+                                    ?: db.otpDao().getOtpByCodeRecent(otpCode, System.currentTimeMillis() - 10 * 60 * 1000L)
                                 if (current != null) {
                                     db.otpDao().updateOtp(current.copy(sentToDevices = sentToDevicesString))
                                 }

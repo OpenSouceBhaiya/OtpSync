@@ -80,6 +80,15 @@ class OtpNotificationListenerService : NotificationListenerService() {
                                     fm.updateSyncState(uuids, enabled)
                                 }
                             }
+                            scope.launch(Dispatchers.IO) {
+                                try {
+                                    com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.flushPendingOtps(
+                                        this@OtpNotificationListenerService,
+                                        settingsManager,
+                                        fm
+                                    )
+                                } catch (_: Exception) {}
+                            }
                         }
                     } catch (t: Throwable) {
                         Log.e("OtpNotification", "Error in .info/connected listener: ${t.message}", t)
@@ -873,11 +882,12 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     ?: com.opensourcebhaiya.otpsync.data.FirebaseManager()
                 val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(this@OtpNotificationListenerService)
                 val keys = settingsManager.getAllLinkedDeviceKeys()
-                if (keys.isNotEmpty()) {
+                val hasInternetNow = com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.hasValidatedInternet(this@OtpNotificationListenerService)
+                if (keys.isNotEmpty() && hasInternetNow) {
                     firebaseManager.syncLiveDeviceListeners(keys)
                 }
                 val broadcastDeferred = async(Dispatchers.IO) {
-                    if (keys.isEmpty()) emptyList()
+                    if (keys.isEmpty() || !hasInternetNow) emptyList()
                     else firebaseManager.broadcastOtp(
                         otpCode = otpCode,
                         sender = senderName,
@@ -901,11 +911,13 @@ class OtpNotificationListenerService : NotificationListenerService() {
 
                 // 2a. Concurrent Room Database Insertion
                 val db = AppDatabase.getDatabase(this@OtpNotificationListenerService)
+                var savedOtpId = traceId
                 AppDatabase.insertMutex.withLock {
                     val existing = db.otpDao().getOtpByCodeRecent(otpCode, System.currentTimeMillis() - 10 * 60 * 1000L)
                     if (existing == null || isResentDuplicate) {
+                        savedOtpId = traceId
                         db.otpDao().insertOtp(OtpEntity(
-                            id = UUID.randomUUID().toString(),
+                            id = traceId,
                             code = otpCode,
                             sender = senderName,
                             subject = senderName,
@@ -913,9 +925,10 @@ class OtpNotificationListenerService : NotificationListenerService() {
                             receivedAt = System.currentTimeMillis(),
                             expiresAt = validExpiry,
                             sourcePackage = packageName,
-                            sentToDevices = null
+                            sentToDevices = if (keys.isNotEmpty() && !hasInternetNow) com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.STATUS_OFFLINE_PENDING else null
                         ))
                     } else {
+                        savedOtpId = existing.id
                         val existingParts = existing.account.split(" + ").map { it.trim() }.toMutableList()
                         val cleanSource = cleanChannel
                         if (cleanSource !in existingParts) {
@@ -930,11 +943,37 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     }
                 }
 
+                var broadcastFailed = false
                 val sentDeviceUuids = try {
                     broadcastDeferred.await()
                 } catch (e: Exception) {
+                    broadcastFailed = true
                     Log.e("OtpNotification", "Firebase broadcast failed", e)
                     emptyList()
+                }
+
+                val offlineNoInternet = !hasInternetNow ||
+                    !com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.hasValidatedInternet(this@OtpNotificationListenerService)
+                val shouldQueueOffline = keys.isNotEmpty() &&
+                    sentDeviceUuids.isEmpty() &&
+                    (offlineNoInternet || broadcastFailed) &&
+                    com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.isStillValidForDelivery(validExpiry)
+
+                if (shouldQueueOffline) {
+                    com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.enqueue(
+                        this@OtpNotificationListenerService,
+                        settingsManager,
+                        com.opensourcebhaiya.otpsync.utils.PendingOfflineOtp(
+                            otpId = savedOtpId,
+                            code = otpCode,
+                            sender = senderName,
+                            receivedAtMs = evalStartMs,
+                            expiresAtMs = validExpiry,
+                            messageBody = messageBody,
+                            channelLabel = cleanChannel,
+                            burstChannels = null
+                        )
+                    )
                 }
 
                 val finalLatency = System.currentTimeMillis() - evalStartMs
@@ -948,18 +987,31 @@ class OtpNotificationListenerService : NotificationListenerService() {
 
                     // Update sentToDevices in Room Database
                     AppDatabase.insertMutex.withLock {
-                        val currentEntry = db.otpDao().getOtpByCodeRecent(otpCode, System.currentTimeMillis() - 10 * 60 * 1000L)
+                        val currentEntry = db.otpDao().getOtpById(savedOtpId)
+                            ?: db.otpDao().getOtpByCodeRecent(otpCode, System.currentTimeMillis() - 10 * 60 * 1000L)
                         if (currentEntry != null) {
                             db.otpDao().updateOtp(currentEntry.copy(sentToDevices = sentToDevicesString))
                         }
                     }
                     names
-                } else emptyList()
+                } else {
+                    if (shouldQueueOffline) {
+                        AppDatabase.insertMutex.withLock {
+                            val currentEntry = db.otpDao().getOtpById(savedOtpId)
+                                ?: db.otpDao().getOtpByCodeRecent(otpCode, System.currentTimeMillis() - 10 * 60 * 1000L)
+                            if (currentEntry != null) {
+                                db.otpDao().updateOtp(currentEntry.copy(sentToDevices = com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.STATUS_OFFLINE_PENDING))
+                            }
+                        }
+                    }
+                    emptyList()
+                }
 
                 com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.updateById(traceId) { prev ->
                     when {
                         keys.isEmpty() -> prev.copy(stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.LOCAL_ONLY, routeOutcome = "No PC linked (Local Only)", latencyMs = finalLatency)
                         sentDeviceNames.isNotEmpty() -> prev.copy(stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.DELIVERED, routeOutcome = "Sent -> ${sentDeviceNames.joinToString(", ")}", latencyMs = finalLatency)
+                        shouldQueueOffline -> prev.copy(stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.EXTRACTED, routeOutcome = "Pending PC Sync (No Internet)", reasonDetail = "Queued until internet returns before expiry", latencyMs = finalLatency)
                         else -> prev.copy(stage = com.opensourcebhaiya.otpsync.utils.OtpTraceStage.LOCAL_ONLY, routeOutcome = if (isInteractive) "Phone Active (Kept on Phone)" else "No active online PC (Local Only)", latencyMs = finalLatency)
                     }
                 }

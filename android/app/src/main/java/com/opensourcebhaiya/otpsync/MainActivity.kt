@@ -337,25 +337,44 @@ class MainActivity : FragmentActivity() {
                             hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                             hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     }
+                    fun checkCurrentInternet(): Boolean {
+                        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                            ?: return true
+                        return cm.getNetworkCapabilities(cm.activeNetwork).hasValidatedInternet()
+                    }
                     val networkObserver = remember {
                         kotlinx.coroutines.flow.callbackFlow {
                             val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
                             val callback = object : android.net.ConnectivityManager.NetworkCallback() {
                                 override fun onAvailable(network: android.net.Network) {
+                                    val active = connectivityManager?.activeNetwork
                                     val caps = connectivityManager?.getNetworkCapabilities(network)
-                                    // Do not immediately flash offline on handoff before Android completes capability validation
-                                    if (caps.hasValidatedInternet()) trySend(true)
+                                    if (caps.hasValidatedInternet() && (active == null || active == network)) {
+                                        trySend(true)
+                                    }
                                 }
                                 override fun onLost(network: android.net.Network) {
-                                    val activeCaps = connectivityManager?.getNetworkCapabilities(connectivityManager.activeNetwork)
-                                    trySend(activeCaps.hasValidatedInternet())
+                                    val currentActive = connectivityManager?.activeNetwork
+                                    if (currentActive == null || currentActive == network) {
+                                        trySend(false)
+                                    } else {
+                                        val activeCaps = connectivityManager.getNetworkCapabilities(currentActive)
+                                        trySend(activeCaps.hasValidatedInternet())
+                                    }
+                                }
+                                override fun onUnavailable() {
+                                    trySend(false)
                                 }
                                 override fun onBlockedStatusChanged(network: android.net.Network, blocked: Boolean) {
-                                    if (blocked) trySend(false)
-                                    else trySend(connectivityManager?.getNetworkCapabilities(network).hasValidatedInternet())
+                                    if (network == connectivityManager?.activeNetwork) {
+                                        if (blocked) trySend(false)
+                                        else trySend(connectivityManager.getNetworkCapabilities(network).hasValidatedInternet())
+                                    }
                                 }
                                 override fun onCapabilitiesChanged(network: android.net.Network, networkCapabilities: android.net.NetworkCapabilities) {
-                                    trySend(networkCapabilities.hasValidatedInternet())
+                                    if (network == connectivityManager?.activeNetwork) {
+                                        trySend(networkCapabilities.hasValidatedInternet())
+                                    }
                                 }
                             }
                             var registered = false
@@ -370,9 +389,7 @@ class MainActivity : FragmentActivity() {
                                         registered = true
                                     } catch (_: Exception) {}
                                 }
-                                val active = connectivityManager.activeNetwork
-                                val caps = connectivityManager.getNetworkCapabilities(active)
-                                trySend(caps.hasValidatedInternet())
+                                trySend(checkCurrentInternet())
                             } else {
                                 trySend(true)
                             }
@@ -385,7 +402,33 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                     }
-                    val isOnline by networkObserver.collectAsState(initial = true)
+                    val isOnlineState = remember { mutableStateOf(checkCurrentInternet()) }
+                    LaunchedEffect(networkObserver) {
+                        networkObserver.collect { online ->
+                            isOnlineState.value = online
+                        }
+                    }
+                    // Foreground lightweight safety poll so turning Wi-Fi off inside HomeScreen never waits for OS callback delays
+                    LaunchedEffect(isUnlocked) {
+                        while (true) {
+                            kotlinx.coroutines.delay(1500L)
+                            val latest = checkCurrentInternet()
+                            if (latest != isOnlineState.value) {
+                                isOnlineState.value = latest
+                            }
+                        }
+                    }
+                    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                    DisposableEffect(lifecycleOwner) {
+                        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                                isOnlineState.value = checkCurrentInternet()
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(obs)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+                    }
+                    val isOnline = isOnlineState.value
                     
                     Box(modifier = Modifier.fillMaxSize()) {
                         AppNavigation(
@@ -405,6 +448,15 @@ class MainActivity : FragmentActivity() {
                             } else {
                                 dismissedOffline = false
                                 settingsViewModel.refreshDevicePresenceFast()
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    try {
+                                        com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.flushPendingOtps(
+                                            context,
+                                            settingsManager,
+                                            firebaseManager
+                                        )
+                                    } catch (_: Exception) {}
+                                }
                                 if (showOverlay) {
                                     kotlinx.coroutines.delay(2000)
                                     showOverlay = false

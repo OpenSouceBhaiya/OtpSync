@@ -421,6 +421,18 @@ class SettingsManager(context: Context) {
             sharedPreferences.edit().putString("user_phone_number", phone).apply()
         }
 
+        fun getOfflineOtpQueueJson(): String {
+            return sharedPreferences.getString("offline_otp_queue_json", "") ?: ""
+        }
+
+        fun setOfflineOtpQueueJson(json: String) {
+            if (json.isEmpty()) {
+                sharedPreferences.edit().remove("offline_otp_queue_json").apply()
+            } else {
+                sharedPreferences.edit().putString("offline_otp_queue_json", json).apply()
+            }
+        }
+
         fun wipeAllData(appContext: Context) {
             try {
                 // Clear entries via EncryptedSharedPreferences so Tink keysets in secure_otp_prefs remain intact

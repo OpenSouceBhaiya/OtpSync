@@ -186,6 +186,7 @@ function renderOtpHistory(force = false) {
                     <span><span class="otp-history-sender">${escapeHtml(item.sender)}</span> · <span>${timeAgo(item.time)}</span></span>
                     <span id="${timerId}" style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:6px;background:${initialCountdown.color}1A;color:${initialCountdown.color};flex-shrink:0;margin-left:6px;">⏱ ${initialCountdown.text}</span>
                 </div>
+                ${item.delayNote ? `<div class="otp-delay-note">${escapeHtml(item.delayNote)}</div>` : ''}
             `;
 
             div.addEventListener('click', () => {

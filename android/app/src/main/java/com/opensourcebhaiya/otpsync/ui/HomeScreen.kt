@@ -926,13 +926,36 @@ fun OtpListItemFeed(otp: OtpEntity, context: Context, currentLang: com.opensourc
 
             // Row 4: Sent To Device Pill (Dedicated row with full width to prevent truncation)
             if (!otp.sentToDevices.isNullOrBlank()) {
+                val rawSent = otp.sentToDevices
+                val isOfflinePending = rawSent == com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.STATUS_OFFLINE_PENDING
+                val isOfflineSkipped = rawSent == com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.STATUS_OFFLINE_SKIPPED
                 val prefix = com.opensourcebhaiya.otpsync.data.AppStrings.get("sent_to_prefix", currentLang).ifEmpty { "Sent to" }
+                val badgeBg = when {
+                    isOfflinePending -> Color(0xFF3B2A06)
+                    isOfflineSkipped -> Color(0xFF232530)
+                    else -> Color(0xFF00382B)
+                }
+                val badgeBorder = when {
+                    isOfflinePending -> Color(0xFFF59E0B).copy(alpha = 0.45f)
+                    isOfflineSkipped -> Color(0xFF9CA3AF).copy(alpha = 0.35f)
+                    else -> Color(0xFF00FFA3).copy(alpha = 0.35f)
+                }
+                val badgeTint = when {
+                    isOfflinePending -> Color(0xFFFBBF24)
+                    isOfflineSkipped -> Color(0xFF9CA3AF)
+                    else -> Color(0xFF00FFA3)
+                }
+                val badgeText = when {
+                    isOfflinePending -> com.opensourcebhaiya.otpsync.data.AppStrings.get("pending_pc_sync_offline", currentLang).ifEmpty { "Pending PC Sync (No Internet)" }
+                    isOfflineSkipped -> com.opensourcebhaiya.otpsync.data.AppStrings.get("skipped_offline", currentLang).ifEmpty { "Skipped (Expired Offline)" }
+                    else -> "$prefix $rawSent"
+                }
                 Spacer(modifier = Modifier.height(6.dp))
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF00382B))
-                        .border(1.dp, Color(0xFF00FFA3).copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                        .background(badgeBg)
+                        .border(1.dp, badgeBorder, RoundedCornerShape(6.dp))
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Row(
@@ -941,13 +964,13 @@ fun OtpListItemFeed(otp: OtpEntity, context: Context, currentLang: com.opensourc
                         Icon(
                             imageVector = Icons.Default.Computer,
                             contentDescription = null,
-                            tint = Color(0xFF00FFA3),
+                            tint = badgeTint,
                             modifier = Modifier.size(13.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = "$prefix ${otp.sentToDevices}",
-                            color = Color(0xFF00FFA3),
+                            text = badgeText,
+                            color = badgeTint,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             softWrap = true

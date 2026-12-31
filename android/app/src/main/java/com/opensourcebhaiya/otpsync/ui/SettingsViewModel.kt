@@ -727,6 +727,7 @@ class SettingsViewModel(
                 try { com.opensourcebhaiya.otpsync.utils.OtpCache.clearAll() } catch (_: Exception) {}
                 try { com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.clear() } catch (_: Exception) {}
                 try { com.opensourcebhaiya.otpsync.utils.FileLogger.clearLog(context) } catch (_: Exception) {}
+                try { com.opensourcebhaiya.otpsync.utils.OfflineOtpSyncManager.cancelRetries(context) } catch (_: Exception) {}
                 try { settingsManager.wipeAllData(context) } catch (_: Exception) {}
                 firebaseManager.clearAuthAndDeviceCache()
                 try {

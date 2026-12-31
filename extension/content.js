@@ -198,6 +198,7 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
         ? lbl.toastRecopiedFrom
         : (lbl.toastRecopied || 'Re-copied to Clipboard');
     const copiedBangText = lbl.toastCopiedBang || '✓ Copied to Clipboard!';
+    const delayNote = lbl.delayNote || '';
     const channelSuffix = channels ? ` · ${channels}` : '';
     const toastSender = isDuplicate
         ? `${fromPrefix} ${displaySender} · ${recopiedSuffix}`
@@ -215,6 +216,22 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
             // Update burst channels & extended timeout cleanly in-place without flashing/re-sliding
             const senderNode = toast.querySelector('.mailsync-toast-sender');
             if (senderNode && toastSender) senderNode.textContent = toastSender;
+            const existingDelayNode = toast.querySelector('.mailsync-toast-delay');
+            if (delayNote) {
+                if (existingDelayNode) {
+                    existingDelayNode.textContent = delayNote;
+                } else {
+                    const cb = toast.querySelector('.mailsync-toast-content');
+                    if (cb) {
+                        const dn = document.createElement('div');
+                        dn.className = 'mailsync-toast-delay';
+                        dn.textContent = delayNote;
+                        cb.appendChild(dn);
+                    }
+                }
+            } else if (existingDelayNode) {
+                existingDelayNode.remove();
+            }
             if (showUntil && showUntil > Date.now()) {
                 toast.dataset.showUntil = String(showUntil);
                 if (currentToastTimer) clearTimeout(currentToastTimer);
@@ -284,6 +301,12 @@ function renderPinnedToast(otp, sender, showUntil, isDuplicate = false, shouldSl
     contentBox.appendChild(titleNode);
     contentBox.appendChild(codeNode);
     contentBox.appendChild(senderNode);
+    if (delayNote) {
+        const delayNode = document.createElement('div');
+        delayNode.className = 'mailsync-toast-delay';
+        delayNode.textContent = delayNote;
+        contentBox.appendChild(delayNode);
+    }
     toast.appendChild(iconBox);
     toast.appendChild(contentBox);
 
