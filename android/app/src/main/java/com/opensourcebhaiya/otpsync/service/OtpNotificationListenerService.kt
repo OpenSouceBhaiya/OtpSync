@@ -167,6 +167,7 @@ class OtpNotificationListenerService : NotificationListenerService() {
     }
 
     private fun checkLatestSmsInbox() {
+        if (!settingsManager.hasSeenOnboarding() || !settingsManager.isSyncEnabled()) return
         if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
         scope.launch(Dispatchers.IO) {
             querySmsInboxForOtp("sms_observer")
@@ -216,10 +217,6 @@ class OtpNotificationListenerService : NotificationListenerService() {
             return
         }
 
-        if (!settingsManager.isSyncEnabled()) {
-            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "onNotificationPosted: Pkg $packageName skipped because sync engine is disabled in settings.")
-            return
-        }
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
             ?: ""
@@ -227,6 +224,34 @@ class OtpNotificationListenerService : NotificationListenerService() {
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString() ?: ""
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString() ?: ""
         val summaryText = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString() ?: ""
+
+        if (!settingsManager.hasSeenOnboarding()) {
+            // Do NOT extract, store, copy, or forward OTPs until onboarding is completed.
+            val peekCombined = buildString {
+                if (title.isNotBlank()) appendLine(title)
+                if (text.isNotBlank()) appendLine(text)
+                if (bigText.isNotBlank() && bigText != text) appendLine(bigText)
+            }
+            if (peekCombined.any { it.isDigit() }) {
+                val peekLabel = resolveSourceLabel(packageName)
+                scope.launch {
+                    try {
+                        if (OtpExtractor.extractOtp(null, title, peekCombined, null, System.currentTimeMillis()) != null) {
+                            com.opensourcebhaiya.otpsync.utils.OnboardingNotifier.maybeNotifyOtpDuringOnboarding(
+                                this@OtpNotificationListenerService,
+                                peekLabel
+                            )
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+            return
+        }
+
+        if (!settingsManager.isSyncEnabled()) {
+            com.opensourcebhaiya.otpsync.utils.FileLogger.log(this, "onNotificationPosted: Pkg $packageName skipped because sync engine is disabled in settings.")
+            return
+        }
 
         // Discard screenshot capture notifications, file transfers, and media downloads
         val combinedText = "$title $text $bigText $subText $summaryText".lowercase()
@@ -848,6 +873,9 @@ class OtpNotificationListenerService : NotificationListenerService() {
                     ?: com.opensourcebhaiya.otpsync.data.FirebaseManager()
                 val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(this@OtpNotificationListenerService)
                 val keys = settingsManager.getAllLinkedDeviceKeys()
+                if (keys.isNotEmpty()) {
+                    firebaseManager.syncLiveDeviceListeners(keys)
+                }
                 val broadcastDeferred = async(Dispatchers.IO) {
                     if (keys.isEmpty()) emptyList()
                     else firebaseManager.broadcastOtp(

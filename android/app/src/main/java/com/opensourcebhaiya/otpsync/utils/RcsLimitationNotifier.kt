@@ -59,14 +59,14 @@ object RcsLimitationNotifier {
     )
 
     private val CAUSES = listOf(
-        "Most OTPs sync fine, but %s masked this alert as private under Android security rules.",
+        "Most OTPs sync fine, but %s hid this alert as private under Android security rules.",
         "For extra security, Android or RCS chats hid this verification preview in %s.",
-        "This wasn't an OTP Sync issue — %s locked the code preview at the system level.",
+        "This wasn't an OTP Sync issue — %s locked the code preview for your privacy.",
         "Some big services (like Google or Microsoft) send RCS codes that Android keeps private in %s.",
-        "Your phone protected a sensitive %s notification so companion apps couldn't see the code.",
-        "Around 90%+ of OTPs sync normally, while this %s message was shielded by Android privacy.",
-        "Android hid the code inside this %s alert to protect sensitive messages.",
-        "This verification message in %s was masked before OTP Sync could read it."
+        "Your phone protected a sensitive %s message so companion apps couldn't read the code.",
+        "Around 85%+ of OTPs sync normally, while this %s message was hidden by Android privacy.",
+        "Android hid the code inside this %s alert to protect sensitive verification messages.",
+        "This verification message in %s stayed private on your phone before OTP Sync could read it."
     )
 
     private val DIRECT_SMS_CTAS = listOf(

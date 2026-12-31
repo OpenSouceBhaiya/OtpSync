@@ -58,6 +58,19 @@ class SmsReceiver : BroadcastReceiver() {
             try {
                 kotlinx.coroutines.withTimeoutOrNull(9_500L) {
                     val settingsManager = SettingsManager(appContext)
+                    if (!settingsManager.hasSeenOnboarding()) {
+                        FileLogger.log(appContext, "[SMS_RECEIVER] Onboarding incomplete; skipping OTP extraction & storage.")
+                        for ((sender, bodyBuilder) in senderToMessage) {
+                            val peekText = bodyBuilder.toString()
+                            if (peekText.any { it.isDigit() } &&
+                                OtpExtractor.extractOtp(null, sender, peekText, null, System.currentTimeMillis()) != null
+                            ) {
+                                com.opensourcebhaiya.otpsync.utils.OnboardingNotifier.maybeNotifyOtpDuringOnboarding(appContext, "SMS")
+                                break
+                            }
+                        }
+                        return@withTimeoutOrNull
+                    }
                     val syncEnabled = settingsManager.isSyncEnabled()
                     FileLogger.log(appContext, "[SMS_RECEIVER] SMS broadcast received. isSyncEnabled=$syncEnabled")
 
@@ -185,6 +198,9 @@ class SmsReceiver : BroadcastReceiver() {
                     val firebaseManager = (appContext.applicationContext as? com.opensourcebhaiya.otpsync.OtpSyncApplication)?.sharedFirebaseManager
                         ?: FirebaseManager()
                     val allKeys = settingsManager.getAllLinkedDeviceKeys()
+                    if (allKeys.isNotEmpty()) {
+                        firebaseManager.syncLiveDeviceListeners(allKeys)
+                    }
                     val isInteractive = com.opensourcebhaiya.otpsync.utils.DeviceUtils.isPhoneCurrentlyInUse(appContext)
                     val broadcastDeferred = async(Dispatchers.IO) {
                         if (allKeys.isEmpty()) emptyList()

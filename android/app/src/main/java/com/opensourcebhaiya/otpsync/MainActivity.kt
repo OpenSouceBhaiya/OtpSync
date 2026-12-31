@@ -134,6 +134,12 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
+                if (settingsManager.hasSeenOnboarding()) {
+                    com.opensourcebhaiya.otpsync.utils.OnboardingNotifier.cancelOnboardingReminders(applicationContext)
+                } else {
+                    com.opensourcebhaiya.otpsync.utils.OnboardingNotifier.scheduleIdleOnboardingReminder(applicationContext)
+                }
+
                 if (settingsManager.isConfigured() && settingsManager.isSyncEnabled()) {
                     com.opensourcebhaiya.otpsync.service.ServiceHelper.startForegroundService(this)
                 }
@@ -386,7 +392,8 @@ class MainActivity : FragmentActivity() {
                             otpViewModel = otpViewModel,
                             historyViewModel = historyViewModel,
                             settingsViewModel = settingsViewModel,
-                            currentIntent = intentState
+                            currentIntent = intentState,
+                            isOnline = isOnline
                         )
 
                         var showOverlay by remember { mutableStateOf(false) }

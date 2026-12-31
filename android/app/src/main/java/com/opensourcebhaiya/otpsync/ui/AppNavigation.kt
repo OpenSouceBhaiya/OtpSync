@@ -61,7 +61,8 @@ fun AppNavigation(
     historyViewModel: OtpHistoryViewModel,
     settingsViewModel: SettingsViewModel,
 
-    currentIntent: Intent? = null
+    currentIntent: Intent? = null,
+    isOnline: Boolean = true
 ) {
     val navController = rememberNavController()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -322,7 +323,7 @@ fun AppNavigation(
                         }
                     }
                 } else {
-                    HomeScreen(viewModel = otpViewModel, historyViewModel = historyViewModel, settingsViewModel = settingsViewModel, onNavigateToSettings = { highlight ->
+                    HomeScreen(viewModel = otpViewModel, historyViewModel = historyViewModel, settingsViewModel = settingsViewModel, isOnline = isOnline, onNavigateToSettings = { highlight ->
                         val route = if (highlight != null) "${Screen.Settings.route}?highlight=$highlight" else Screen.Settings.route
                         navController.navigate(route)
                     }, onNavigateToScanner = {

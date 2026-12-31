@@ -209,7 +209,8 @@ class SettingsViewModel(
         val nowElapsed = android.os.SystemClock.elapsedRealtime()
         if (lastSeen > 0L) {
             cachedLastSeenMs[uuid] = lastSeen
-            if (lastSeen > prevSeen || (prevSeen == 0L && com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(now, lastSeen, FirebaseManager.PC_ONLINE_THRESHOLD_MS))) {
+            val isFreshSnapshot = com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(now, lastSeen, FirebaseManager.PC_ONLINE_THRESHOLD_MS)
+            if (lastSeen > prevSeen || (status == "active" && lastAdvanceRealtimeMs[uuid] == null && isFreshSnapshot)) {
                 lastAdvanceRealtimeMs[uuid] = nowElapsed
             }
         }
@@ -277,7 +278,8 @@ class SettingsViewModel(
             val nowElapsed = android.os.SystemClock.elapsedRealtime()
             if (lastSeen > 0L) {
                 cachedLastSeenMs[uuid] = lastSeen
-                if (lastSeen > prevSeen || (prevSeen == 0L && com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(now, lastSeen, FirebaseManager.PC_ONLINE_THRESHOLD_MS))) {
+                val isFreshSnapshot = com.opensourcebhaiya.otpsync.data.OtpTargetRouter.isWithinWindow(now, lastSeen, FirebaseManager.PC_ONLINE_THRESHOLD_MS)
+                if (lastSeen > prevSeen || (status == "active" && lastAdvanceRealtimeMs[uuid] == null && isFreshSnapshot)) {
                     lastAdvanceRealtimeMs[uuid] = nowElapsed
                 }
             }
@@ -413,9 +415,12 @@ class SettingsViewModel(
     ) {
         // Defer RTDB listener attachment until linkDeviceMetadata writes extUid/phoneUid/lastSeen on Firebase
         failedLinkWrites.remove(uuid)
+        lastPingSentRealtimeMs.remove(uuid)
         pendingLinkWrites.add(uuid)
-        cachedLastSeenMs[uuid] = FirebaseManager.getServerNow()
-        cachedLastActiveMs[uuid] = FirebaseManager.getServerNow()
+        val initialServerNow = FirebaseManager.getServerNow()
+        cachedLastSeenMs[uuid] = initialServerNow
+        cachedLastActiveMs[uuid] = initialServerNow
+        lastAdvanceRealtimeMs[uuid] = android.os.SystemClock.elapsedRealtime()
         cachedRemoteStatus[uuid] = "active"
         settingsManager.addLinkedDeviceKey(uuid, keyBase64, pcName, browser, dateLinked)
         firebaseManager.syncLiveDeviceListeners(settingsManager.getAllLinkedDeviceKeys())
@@ -423,15 +428,35 @@ class SettingsViewModel(
 
         // Write dateLinked + pairing UIDs + lastSeen to Firebase using viewModelScope — lifecycle-safe
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            var written = false
             try {
                 val manualName = settingsManager.getManualUserName()
                 val currentLang = settingsManager.getAppLanguage().code
-                firebaseManager.linkDeviceMetadata(uuid, pcName, browser, manualName, currentLang, extUid)
-                cachedLastSeenMs[uuid] = FirebaseManager.getServerNow()
-                cachedLastActiveMs[uuid] = FirebaseManager.getServerNow()
-                cachedRemoteStatus[uuid] = "active"
-                checkForegroundServiceStatePublic()
-                android.util.Log.d("SettingsViewModel", "linkDevice: Firebase write complete for uuid=$uuid")
+                for (attempt in 0..1) {
+                    try {
+                        firebaseManager.linkDeviceMetadata(uuid, pcName, browser, manualName, currentLang, extUid)
+                        written = true
+                        break
+                    } catch (e: Exception) {
+                        if (attempt == 0) {
+                            firebaseManager.ensureAuthUid(forceRefreshToken = true)
+                            kotlinx.coroutines.delay(900)
+                        } else {
+                            throw e
+                        }
+                    }
+                }
+                if (written) {
+                    val syncedNow = FirebaseManager.getServerNow()
+                    cachedLastSeenMs[uuid] = syncedNow
+                    cachedLastActiveMs[uuid] = syncedNow
+                    lastAdvanceRealtimeMs[uuid] = android.os.SystemClock.elapsedRealtime()
+                    cachedRemoteStatus[uuid] = "active"
+                    firebaseManager.syncLiveDeviceListeners(settingsManager.getAllLinkedDeviceKeys())
+                    firebaseManager.warmUpConnection(uuid)
+                    checkForegroundServiceStatePublic()
+                    android.util.Log.d("SettingsViewModel", "linkDevice: Firebase write complete for uuid=$uuid")
+                }
             } catch (e: Exception) {
                 failedLinkWrites.add(uuid)
                 android.util.Log.e("SettingsViewModel", "linkDevice: Firebase write FAILED for uuid=$uuid", e)
@@ -439,6 +464,9 @@ class SettingsViewModel(
                 pendingLinkWrites.remove(uuid)
                 viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
                     refreshLinkedDevices()
+                    if (written) {
+                        refreshDevicePresenceFast()
+                    }
                 }
             }
         }
@@ -661,6 +689,11 @@ class SettingsViewModel(
     fun setHasSeenOnboarding(hasSeen: Boolean) {
         settingsManager.setHasSeenOnboarding(hasSeen)
         _hasSeenOnboarding.value = hasSeen
+        if (hasSeen) {
+            com.opensourcebhaiya.otpsync.utils.OnboardingNotifier.cancelOnboardingReminders(context)
+        } else {
+            com.opensourcebhaiya.otpsync.utils.OnboardingNotifier.scheduleIdleOnboardingReminder(context)
+        }
     }
 
     fun clearConfig() {
@@ -678,6 +711,7 @@ class SettingsViewModel(
         cachedLastSeenMs.clear()
         cachedLastActiveMs.clear()
         lastAdvanceRealtimeMs.clear()
+        lastPingSentRealtimeMs.clear()
         cachedRemoteStatus.clear()
         failedLinkWrites.clear()
         pendingLinkWrites.clear()
@@ -694,16 +728,22 @@ class SettingsViewModel(
                 try { com.opensourcebhaiya.otpsync.utils.OtpPipelineTracker.clear() } catch (_: Exception) {}
                 try { com.opensourcebhaiya.otpsync.utils.FileLogger.clearLog(context) } catch (_: Exception) {}
                 try { settingsManager.wipeAllData(context) } catch (_: Exception) {}
-                firebaseManager.syncLiveDeviceListeners(emptyMap())
+                firebaseManager.clearAuthAndDeviceCache()
                 try {
                     val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
                     if (user != null) {
                         kotlinx.coroutines.withTimeoutOrNull(3000) {
-                            user.delete()
+                            user.delete().await()
                         }
                     }
                     com.google.firebase.auth.FirebaseAuth.getInstance().signOut()
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                    try { com.google.firebase.auth.FirebaseAuth.getInstance().signOut() } catch (_: Exception) {}
+                }
+                firebaseManager.clearAuthAndDeviceCache()
+                // Pre-mint a fresh valid anonymous UID so subsequent onboarding & QR linking work immediately
+                firebaseManager.ensureAuthUid(forceRefreshToken = true)
+                com.opensourcebhaiya.otpsync.utils.OnboardingNotifier.scheduleIdleOnboardingReminder(context)
             } finally {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                     _linkedDevices.value = emptyList()

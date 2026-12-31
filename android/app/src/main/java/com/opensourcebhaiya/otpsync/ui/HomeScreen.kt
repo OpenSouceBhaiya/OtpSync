@@ -21,8 +21,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.SpanStyle
@@ -53,6 +59,7 @@ fun HomeScreen(
     viewModel: OtpViewModel,
     historyViewModel: OtpHistoryViewModel,
     settingsViewModel: SettingsViewModel,
+    isOnline: Boolean = true,
     onNavigateToSettings: (String?) -> Unit,
     onNavigateToScanner: () -> Unit,
     onNavigateToDevices: () -> Unit
@@ -60,7 +67,7 @@ fun HomeScreen(
     val isSyncEnabled by settingsViewModel.isSyncEnabled.collectAsState()
     val context = LocalContext.current
     val isNotificationAccessGranted = androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
-    val isTrulyActive = isSyncEnabled && isNotificationAccessGranted
+    val isTrulyActive = isSyncEnabled && isNotificationAccessGranted && isOnline
     val historyState by historyViewModel.uiState.collectAsState()
     val allOtps = if (historyState is HistoryUiState.Success) {
         (historyState as HistoryUiState.Success).otps
@@ -455,6 +462,13 @@ fun HomeScreen(
                     ),
                     label = "dot_alpha"
                 )
+                val heroBorderColor by animateColorAsState(
+                    targetValue = if (isTrulyActive) Color(0xFF7B61FF).copy(alpha = 0.35f)
+                    else if (!isOnline) Color(0xFFEF4444).copy(alpha = 0.4f)
+                    else Color.White.copy(alpha = 0.08f),
+                    animationSpec = androidx.compose.animation.core.tween(500),
+                    label = "hero_border"
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -466,37 +480,62 @@ fun HomeScreen(
                         )
                         .border(
                             width = 1.dp,
-                            color = if (isTrulyActive) Color(0xFF7B61FF).copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f),
+                            color = heroBorderColor,
                             shape = RoundedCornerShape(24.dp)
                         )
                         .padding(24.dp)
                 ) {
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier.size(10.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isTrulyActive) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(10.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFF10B981).copy(alpha = dotAlpha * 0.4f))
+                            AnimatedContent(
+                                targetState = Triple(isOnline, isSyncEnabled, isTrulyActive),
+                                transitionSpec = {
+                                    (fadeIn(androidx.compose.animation.core.tween(350)) + scaleIn(initialScale = 0.94f))
+                                        .togetherWith(fadeOut(androidx.compose.animation.core.tween(220)))
+                                },
+                                label = "home_status_pill"
+                            ) { (netOnline, syncOn, active) ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (!netOnline) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(12.dp),
+                                            color = Color(0xFFEF4444),
+                                            strokeWidth = 2.dp
                                         )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = com.opensourcebhaiya.otpsync.data.AppStrings.get("system_inactive", currentLang).uppercase(),
+                                            color = Color(0xFFEF4444),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.5.sp
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier.size(10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (active) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(10.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0xFF10B981).copy(alpha = dotAlpha * 0.4f))
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (active) Color(0xFF10B981) else if (syncOn) Color(0xFFFFB020) else Color.Gray)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        val statusText = if (!syncOn) com.opensourcebhaiya.otpsync.data.AppStrings.get("system_paused", currentLang).uppercase() else if (active) com.opensourcebhaiya.otpsync.data.AppStrings.get("system_active", currentLang).uppercase() else com.opensourcebhaiya.otpsync.data.AppStrings.get("setup_required", currentLang).uppercase()
+                                        val statusColor = if (!syncOn) Color.Gray else if (active) Color(0xFF10B981) else Color(0xFFFFB020)
+                                        Text(statusText, color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(if (isTrulyActive) Color(0xFF10B981) else if (isSyncEnabled) Color(0xFFFFB020) else Color.Gray)
-                                    )
                                 }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                val statusText = if (!isSyncEnabled) com.opensourcebhaiya.otpsync.data.AppStrings.get("system_paused", currentLang).uppercase() else if (isTrulyActive) com.opensourcebhaiya.otpsync.data.AppStrings.get("system_active", currentLang).uppercase() else com.opensourcebhaiya.otpsync.data.AppStrings.get("setup_required", currentLang).uppercase()
-                                val statusColor = if (!isSyncEnabled) Color.Gray else if (isTrulyActive) Color(0xFF10B981) else Color(0xFFFFB020)
-                                Text(statusText, color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (isSyncing) {
@@ -546,7 +585,12 @@ fun HomeScreen(
                                 homeNowMs = System.currentTimeMillis()
                             }
                         }
-                        val (titleText, subText) = if (allOtps.isNotEmpty()) {
+                        val (titleText, subText) = if (!isOnline) {
+                            Pair(
+                                com.opensourcebhaiya.otpsync.data.AppStrings.get("waiting_for_connection", currentLang),
+                                com.opensourcebhaiya.otpsync.data.AppStrings.get("waiting_connection_sub", currentLang)
+                            )
+                        } else if (allOtps.isNotEmpty()) {
                             val diff = (homeNowMs - allOtps.first().receivedAt).coerceAtLeast(0L)
                             val seconds = diff / 1000
                             val minutes = seconds / 60

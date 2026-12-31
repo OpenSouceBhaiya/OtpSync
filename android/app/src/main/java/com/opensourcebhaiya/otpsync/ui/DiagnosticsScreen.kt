@@ -401,6 +401,26 @@ fun DiagnosticsScreen(
                         }
                     }
                 )
+                HorizontalDivider(color = Color.White.copy(alpha = 0.05f), modifier = Modifier.padding(vertical = 10.dp))
+                StatusRow(
+                    icon = Icons.Default.NotificationsActive,
+                    label = "Test Onboarding Reminder Alert",
+                    description = "Simulates pre-onboarding OTP / setup reminder (${com.opensourcebhaiya.otpsync.utils.OnboardingNotifier.TOTAL_OTP_COMBINATIONS} variants)",
+                    statusText = "TRIGGER TEST",
+                    isGood = true,
+                    onClick = {
+                        val sent = com.opensourcebhaiya.otpsync.utils.OnboardingNotifier.maybeNotifyOtpDuringOnboarding(
+                            context = context,
+                            sourceLabel = "SMS",
+                            ignoreCooldown = true
+                        )
+                        if (sent) {
+                            ToastManager.show(context, "Onboarding alert pushed!", android.widget.Toast.LENGTH_SHORT)
+                        } else {
+                            ToastManager.show(context, "Grant notification permission first to see push alert.", android.widget.Toast.LENGTH_SHORT)
+                        }
+                    }
+                )
             }
 
             Spacer(modifier = Modifier.height(20.dp))

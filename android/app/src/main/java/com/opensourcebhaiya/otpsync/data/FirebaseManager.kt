@@ -159,8 +159,34 @@ class FirebaseManager {
         expiryScope.launch { ensureAuthUid() }
     }
 
+    fun clearAuthAndDeviceCache() {
+        cachedUid = null
+        cachedIdToken = null
+        cachedTokenExpiryMs = 0L
+        isRtdbConnected = false
+        serverTimeOffsetSynced = false
+        serverTimeOffsetMs = 0L
+        liveDeviceSnapshots.clear()
+        deviceKeyMap.clear()
+        for ((_, listener) in liveDeviceListeners) {
+            try { devicesRef.removeEventListener(listener) } catch (_: Exception) {}
+        }
+        liveDeviceListeners.clear()
+        for ((_, job) in activeExpiryJobs) {
+            try { job.cancel() } catch (_: Exception) {}
+        }
+        activeExpiryJobs.clear()
+    }
+
     suspend fun ensureAuthUid(forceRefreshToken: Boolean = false): Pair<String, String>? {
         val now = System.currentTimeMillis()
+        val liveUser = firebaseAuth.currentUser
+        // Invalidate cached UID/JWT immediately if FirebaseAuth signed out or switched users (e.g. after Delete All Data)
+        if (liveUser == null || (cachedUid != null && liveUser.uid != cachedUid)) {
+            cachedUid = null
+            cachedIdToken = null
+            cachedTokenExpiryMs = 0L
+        }
         val u = cachedUid
         val t = cachedIdToken
         if (!forceRefreshToken && u != null && !t.isNullOrBlank() && now < cachedTokenExpiryMs - 300_000L) {
@@ -168,6 +194,12 @@ class FirebaseManager {
         }
         return authMutex.withLock {
             val nowLocked = System.currentTimeMillis()
+            val liveUserLocked = firebaseAuth.currentUser
+            if (liveUserLocked == null || (cachedUid != null && liveUserLocked.uid != cachedUid)) {
+                cachedUid = null
+                cachedIdToken = null
+                cachedTokenExpiryMs = 0L
+            }
             val uLocked = cachedUid
             val tLocked = cachedIdToken
             if (!forceRefreshToken && uLocked != null && !tLocked.isNullOrBlank() && nowLocked < cachedTokenExpiryMs - 300_000L) {
@@ -314,11 +346,11 @@ class FirebaseManager {
     ) {
         if (!UUID_SAFE_REGEX.matches(uuid)) return
         if (!UUID_SAFE_REGEX.matches(extUid)) throw IllegalArgumentException("Invalid extension UID")
-        val (phoneUid, idToken) = ensureAuthUid() ?: throw IllegalStateException("Firebase anonymous sign-in unavailable")
+        var (currentUid, currentToken) = ensureAuthUid() ?: throw IllegalStateException("Firebase anonymous sign-in unavailable")
 
         val dateLinked = SimpleDateFormat("MMM dd 'at' h:mm a", Locale.getDefault()).format(Date())
         val safeAccount = accountName?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
-        val restDeviceData = mutableMapOf<String, Any>(
+        fun buildPayloadMap(uidToWrite: String): MutableMap<String, Any> = mutableMapOf<String, Any>(
             "name" to name.trim().take(60).ifEmpty { "Linked PC" },
             "browser" to browser.trim().take(40).ifEmpty { "Chrome" },
             "dateLinked" to dateLinked,
@@ -327,33 +359,34 @@ class FirebaseManager {
             "lastSeen" to mapOf(".sv" to "timestamp"),
             "language" to (language ?: "en").take(10),
             "extUid" to extUid,
-            "phoneUid" to phoneUid
-        )
-        if (safeAccount != null) {
-            restDeviceData["accountName"] = safeAccount
+            "phoneUid" to uidToWrite
+        ).apply {
+            if (safeAccount != null) put("accountName", safeAccount)
         }
 
         // Fast REST PUT first (~150ms) so RTDB has dateLinked + lastSeen immediately before listeners attach
         val restOk = withContext(Dispatchers.IO) {
             try {
-                var currentToken = idToken
-                val jsonPayload = JSONObject().apply {
-                    restDeviceData.forEach { (k, v) ->
-                        if (v is Map<*, *>) {
-                            put(k, JSONObject(v))
-                        } else {
-                            put(k, v)
-                        }
-                    }
-                }.toString()
                 for (attempt in 0..1) {
+                    val restDeviceData = buildPayloadMap(currentUid)
+                    val jsonPayload = JSONObject().apply {
+                        restDeviceData.forEach { (k, v) ->
+                            if (v is Map<*, *>) {
+                                put(k, JSONObject(v))
+                            } else {
+                                put(k, v)
+                            }
+                        }
+                    }.toString()
                     val req = Request.Builder()
                         .url(appendAuthQuery("$RTDB_BASE_URL/devices/$uuid.json", currentToken))
                         .put(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
                     httpClient.newCall(req).execute().use { resp ->
-                        if (resp.code == 401 && attempt == 0) {
-                            currentToken = ensureAuthUid(forceRefreshToken = true)?.second ?: return@withContext false
+                        if ((resp.code == 401 || resp.code == 403) && attempt == 0) {
+                            val refreshed = ensureAuthUid(forceRefreshToken = true) ?: return@withContext false
+                            currentUid = refreshed.first
+                            currentToken = refreshed.second
                             return@use
                         }
                         return@withContext resp.isSuccessful
@@ -366,13 +399,15 @@ class FirebaseManager {
         }
 
         if (!restOk) {
-            val sdkData = HashMap<String, Any>(restDeviceData).apply {
+            val fresh = ensureAuthUid(forceRefreshToken = true) ?: (currentUid to currentToken)
+            val sdkData = HashMap<String, Any>(buildPayloadMap(fresh.first)).apply {
                 put("lastSeen", com.google.firebase.database.ServerValue.TIMESTAMP)
             }
             withTimeoutOrNull(4000) {
                 devicesRef.child(uuid).setValue(sdkData).await()
             } ?: throw IllegalStateException("Device link write timed out")
         }
+        liveDeviceSnapshots.remove(uuid)
     }
 
     suspend fun updateDeviceLanguage(uuid: String, language: String) {
